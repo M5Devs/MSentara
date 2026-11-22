@@ -63,6 +63,11 @@ public:
     // Installs an already-decoded clip (e.g. from a project that embedded it).
     void set_clip(AudioClip clip);
 
+    // Output gain in [0, 1], applied in the audio callback. Safe to call at any
+    // time from the UI thread, including while playing.
+    void set_volume(float volume);
+    float volume() const;
+
     void play();
     void pause();
     void stop();

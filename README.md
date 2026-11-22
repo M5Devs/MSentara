@@ -5,12 +5,13 @@ open-source animation tool with a Blender-like editing experience, with a
 particular focus on importing and animating **MikuMikuDance (PMX/VMD)**
 assets.
 
-This repository currently contains **Milestones 0–6B**: the project skeleton, a
-working GPU viewport, the rendering-agnostic core data model, PMX/VMD import
+This repository currently contains **Milestones 0–10A**: the project skeleton,
+a working GPU viewport, the rendering-agnostic core data model, PMX/VMD import
 with skeletal skinning, morphs, append transforms, CCD-IK and rigid-body
 physics (hair/cloth), a native `.msentara` project format, VMD camera tracks,
 offline PNG sequence export, a **2D cutout animation mode** with **bone
-binding, a keyframe easing editor and onion skinning**, and cross-platform CI.
+binding, a keyframe easing editor and onion skinning**, a **Qt 6 desktop
+frontend** with an MMD-inspired studio layout, and cross-platform CI.
 
 ## Features
 
@@ -118,6 +119,42 @@ the GL context exists):
 
 `MSENTARA_PMX`, `MSENTARA_VMD` and `MSENTARA_PROJECT` environment variables are
 honoured as fallbacks for the corresponding flags.
+
+### Qt 6 desktop frontend (`MSentaraQt`)
+
+The sokol/ImGui app above stays the default frontend. A second, native desktop
+frontend is built from `src/qt_ui/` when Qt 6 is available; it links the same
+GPU-free libraries (`msentara_core`, `msentara_formats`) and renders the model
+through a `QOpenGLWidget`, so both frontends build from one tree.
+
+```sh
+# Debian/Ubuntu packages
+sudo apt-get install qt6-base-dev qt6-base-dev-tools libqt6openglwidgets6
+
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release   # Qt auto-detected
+cmake --build build -j 1
+./build/src/qt_ui/MSentaraQt --pmx model.pmx --vmd motion.vmd
+./build/src/qt_ui/MSentaraQt --project scene.msentara
+```
+
+`-DMSENTARA_BUILD_QT=OFF` skips it, and the Emscripten build (`MSENTARA_WEB=ON`)
+never includes it. The Qt app takes the same `--pmx` / `--vmd` / `--project`
+flags plus `--bone <name|index>` to frame a bone on startup, and it reuses the
+existing project format, image decoding and audio playback.
+
+Its layout follows MMD's three-zone studio arrangement:
+
+- **Viewport** — floor grid, skinned PMX mesh with textures and alpha cutout,
+  cel/lambert shading, bone indicators. Orbit with the right mouse button, pan
+  with the middle button or Shift+drag, zoom with the wheel. The top bar shows
+  the selected bone, its coordinates and its distance to the camera; the
+  bottom-right **Local/Global · Rot/Move** handle box edits the selected bone by
+  dragging the X/Y/Z rows.
+- **Left dock** — `Frame Manipulation`: frame field, transport, frame range,
+  timeline scrubber, audio waveform and the Camera/Bones/Morphs track list.
+- **Bottom dock** — the five-panel `MMD Control Strip`: interpolation curve with
+  presets, model manipulation, bone manipulation, the four facial slots
+  (Eyes/Mouth/Brow/Other) and view/playback controls.
 
 ### 2D cutout mode
 
@@ -239,6 +276,7 @@ src/
   core/       Scene, camera, timeline, transform, mesh — no rendering code
   platform/   sokol (window, input, gfx) wrapper and the GPU renderer
   ui/         Dear ImGui docking layout, theme, and ImGuizmo wiring
+  qt_ui/      Qt 6 desktop frontend (MSentaraQt): window, panels, GL viewport
   formats/    File-format parsers (PMX/VMD)
 tests/        Unit tests for src/core, driven by CTest
 cmake/        Dependency fetching, warning flags, and the web shell

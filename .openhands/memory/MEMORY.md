@@ -407,3 +407,22 @@ before assuming a code regression** (`grep '##\[error\]'`; if the last lines are
 Also note CI runs gcc **and** clang, but the local dev box defaults to clang —
 reproduce a gcc failure with `CC=gcc CXX=g++ cmake -S . -B /tmp/gccbuild -G
 Ninja`. gcc 14.2 builds this tree clean with 16/16 tests.
+
+## Qt 6 desktop frontend (Milestone 10A, `src/qt_ui/` -> `MSentaraQt`)
+
+Second desktop frontend beside sokol/ImGui: MMD 3-zone layout (left Frame
+Manipulation dock, 5-panel bottom "MMD Control Strip", viewport HUD with the
+Local/Global X/Y/Z drag handles). Built via `-DMSENTARA_BUILD_QT=ON` (default,
+skipped when Qt6 is missing or `MSENTARA_WEB=ON`); links core+formats+miniaudio
++Qt and compiles `platform/{ImageIO,AudioEngine}.cpp` directly (linking
+`msentara_platform` would pull sokol in).
+Durable traps (details in `2026-11-22.md`):
+- A QPainter HUD painted inside `paintGL` survives only the first frame — use
+  child QWidgets (`WA_NoSystemBackground`) refreshed by `refresh_overlays()`.
+- QSS `padding` on QSpinBox/QDoubleSpinBox clips the value (use 0); step
+  buttons need explicit `subcontrol-position`; `QSlider` min width is 84px.
+- Local/Global handle = parent-relative `pose.delta` vs model-space pose;
+  `set_bone_global` rewrites the delta so the Bone panel follows a drag.
+- Window minimum ~1560x940 (left dock 264 + strip 200/175/300/360/190).
+- Headless verify: Xvfb :77 + llvmpipe + `--screenshot/--export-png/
+  --quit-after/--bone`; `scripts/make_synthetic_mmd.py` builds a rig + VMD.

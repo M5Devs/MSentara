@@ -49,6 +49,9 @@ struct AudioEngine::Impl {
     // moves on a headless machine.
     double virtual_seconds = 0.0;
 
+    // Output gain, read by the callback once per frame.
+    std::atomic<float> volume{1.0f};
+
     // Set when MSENTARA_AUDIO=0/null, or when the device failed to open.
     bool device_disabled = false;
 
@@ -73,8 +76,9 @@ struct AudioEngine::Impl {
                 sample = self->clip.samples[static_cast<std::size_t>(pos)];
                 ++pos;
             }
+            const float gain = self->volume.load(std::memory_order_relaxed);
             for (std::uint32_t c = 0; c < kOutputChannels; ++c) {
-                *dst++ = sample;
+                *dst++ = sample * gain;
             }
         }
         self->cursor.store(pos, std::memory_order_relaxed);
@@ -273,6 +277,15 @@ bool AudioEngine::has_device() const { return impl_->device_ok; }
 
 const std::string& AudioEngine::device_error() const {
     return impl_->device_error;
+}
+
+void AudioEngine::set_volume(float volume) {
+    impl_->volume.store(std::clamp(volume, 0.0f, 1.0f),
+                        std::memory_order_relaxed);
+}
+
+float AudioEngine::volume() const {
+    return impl_->volume.load(std::memory_order_relaxed);
 }
 
 const AudioClip& AudioEngine::clip() const { return impl_->clip; }

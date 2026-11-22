@@ -226,6 +226,30 @@ else()
 endif()
 
 # ---------------------------------------------------------------------------
+# Qt 6 desktop frontend (optional; auto-enabled when Qt 6 is available).
+#
+# This is an additional frontend, not a replacement: the sokol/ImGui app above
+# and the web build are untouched. MSentaraQt links only the GPU-free libraries
+# (msentara_core + msentara_formats) and Qt's own GL widget, so both frontends
+# can be built and run from one tree.
+# ---------------------------------------------------------------------------
+option(MSENTARA_BUILD_QT
+    "Build the Qt 6 desktop frontend (MSentaraQt) when Qt 6 is found" ON)
+if(MSENTARA_BUILD_QT AND NOT MSENTARA_WEB)
+    find_package(Qt6 6.2 COMPONENTS Widgets OpenGLWidgets QUIET)
+    if(Qt6_FOUND)
+        message(STATUS "MSentara: Qt ${Qt6_VERSION} found -> building MSentaraQt")
+        add_subdirectory(src/qt_ui)
+    else()
+        message(STATUS
+            "MSentara: Qt 6 not found -> skipping MSentaraQt "
+            "(install qt6-base-dev, or pass -DMSENTARA_BUILD_QT=OFF)")
+    endif()
+elseif(MSENTARA_BUILD_QT)
+    message(STATUS "MSentara: web build -> skipping MSentaraQt")
+endif()
+
+# ---------------------------------------------------------------------------
 # Tests (core layer only: no GPU, no window).
 # ---------------------------------------------------------------------------
 if(NOT MSENTARA_WEB)

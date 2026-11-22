@@ -1,0 +1,312 @@
+/* MSentara Qt — MMD-inspired dark studio theme.
+ * Base #1E1E22, panels #28282E, accent #4772B3. Deliberately a modern desktop
+ * look: flat surfaces, soft 1px borders, no bevels or gradients. */
+
+QMainWindow, QDialog {
+    background: #1E1E22;
+}
+
+QWidget {
+    color: #D7DBE4;
+    font-family: "Inter", "Noto Sans", "DejaVu Sans", sans-serif;
+    font-size: 12px;
+}
+
+QMenuBar {
+    background: #232329;
+    color: #C9CFDB;
+    padding: 2px 6px;
+    border-bottom: 1px solid #2C2C34;
+}
+
+QMenuBar::item {
+    padding: 5px 10px;
+    background: transparent;
+    border-radius: 4px;
+}
+
+QMenuBar::item:selected {
+    background: #2E2E37;
+    color: #FFFFFF;
+}
+
+QMenu {
+    background: #26262C;
+    border: 1px solid #33333C;
+    padding: 5px;
+}
+
+QMenu::item {
+    padding: 6px 22px 6px 18px;
+    border-radius: 4px;
+}
+
+QMenu::item:selected {
+    background: #4772B3;
+    color: #FFFFFF;
+}
+
+QMenu::separator {
+    height: 1px;
+    background: #33333C;
+    margin: 4px 8px;
+}
+
+QStatusBar {
+    background: #232329;
+    color: #8E97A8;
+    border-top: 1px solid #2C2C34;
+}
+
+QDockWidget {
+    color: #AEB6C6;
+    font-weight: 600;
+}
+
+QDockWidget::title {
+    background: #26262C;
+    padding: 6px 10px;
+    border-bottom: 1px solid #303038;
+}
+
+QFrame#panelBox {
+    background: #28282E;
+    border: 1px solid #31313A;
+    border-radius: 8px;
+}
+
+QLabel#infoLabel {
+    color: #8E97A8;
+}
+
+QLabel#axisLabel {
+    color: #AEB6C6;
+    font-weight: 700;
+}
+
+QLabel#slotLabel {
+    color: #C9CFDB;
+    font-weight: 600;
+}
+
+QLabel#sectionLabel {
+    color: #6F7A8E;
+    font-weight: 700;
+    font-size: 10px;
+    padding-top: 2px;
+}
+
+QPushButton, QToolButton {
+    background: #2F2F37;
+    border: 1px solid #3A3A44;
+    border-radius: 5px;
+    padding: 5px 9px;
+    color: #D7DBE4;
+}
+
+QPushButton:hover, QToolButton:hover {
+    background: #383842;
+    border-color: #4A4A57;
+}
+
+QPushButton:pressed, QToolButton:pressed {
+    background: #2A2A32;
+}
+
+QPushButton:checked, QToolButton:checked {
+    background: #4772B3;
+    border-color: #5585CC;
+    color: #FFFFFF;
+}
+
+QPushButton:disabled, QToolButton:disabled {
+    color: #5C6472;
+    background: #26262C;
+    border-color: #303038;
+}
+
+QPushButton#primaryButton {
+    background: #4772B3;
+    border: 1px solid #5585CC;
+    color: #FFFFFF;
+    font-weight: 600;
+}
+
+QPushButton#primaryButton:hover {
+    background: #5585CC;
+}
+
+QComboBox, QLineEdit {
+    background: #1F1F25;
+    border: 1px solid #34343E;
+    border-radius: 5px;
+    padding: 4px 6px;
+    selection-background-color: #4772B3;
+    selection-color: #FFFFFF;
+}
+
+/* Spin boxes keep no padding: their internal line edit does not subtract a
+ * stylesheet padding, so the value would be clipped at the right edge. */
+QSpinBox, QDoubleSpinBox {
+    background: #1F1F25;
+    border: 1px solid #34343E;
+    border-radius: 5px;
+    padding: 0px;
+    selection-background-color: #4772B3;
+    selection-color: #FFFFFF;
+}
+
+QComboBox:hover, QSpinBox:hover, QDoubleSpinBox:hover {
+    border-color: #4A4A57;
+}
+
+QComboBox::drop-down {
+    border: none;
+    width: 16px;
+}
+
+QComboBox QAbstractItemView {
+    background: #26262C;
+    border: 1px solid #34343E;
+    selection-background-color: #4772B3;
+    outline: none;
+}
+
+/* Without an explicit subcontrol position the two step buttons are laid out
+ * side by side and eat the value's width; pin them to the right edge. */
+QSpinBox::up-button, QDoubleSpinBox::up-button {
+    subcontrol-origin: border;
+    subcontrol-position: top right;
+    width: 15px;
+    background: #2A2A32;
+    border: none;
+    border-left: 1px solid #34343E;
+    border-top-right-radius: 5px;
+}
+
+QSpinBox::down-button, QDoubleSpinBox::down-button {
+    subcontrol-origin: border;
+    subcontrol-position: bottom right;
+    width: 15px;
+    background: #2A2A32;
+    border: none;
+    border-left: 1px solid #34343E;
+    border-bottom-right-radius: 5px;
+}
+
+QCheckBox {
+    spacing: 6px;
+}
+
+QCheckBox::indicator {
+    width: 14px;
+    height: 14px;
+    border: 1px solid #43434F;
+    border-radius: 3px;
+    background: #1F1F25;
+}
+
+QCheckBox::indicator:checked {
+    background: #4772B3;
+    border-color: #5585CC;
+}
+
+QSlider::groove:horizontal {
+    height: 4px;
+    background: #33333C;
+    border-radius: 2px;
+}
+
+QSlider::sub-page:horizontal {
+    background: #4772B3;
+    border-radius: 2px;
+}
+
+QSlider::handle:horizontal {
+    width: 12px;
+    margin: -5px 0;
+    border-radius: 6px;
+    background: #C9CFDB;
+}
+
+QSlider::handle:horizontal:hover {
+    background: #FFFFFF;
+}
+
+QSlider::handle:horizontal:disabled {
+    background: #4A4A57;
+}
+
+QTreeWidget, QListWidget {
+    background: #1F1F25;
+    border: 1px solid #30303A;
+    border-radius: 6px;
+    outline: none;
+}
+
+QTreeWidget::item {
+    padding: 3px 2px;
+    border-radius: 3px;
+}
+
+QTreeWidget::item:hover {
+    background: #2A2A32;
+}
+
+QTreeWidget::item:selected {
+    background: #4772B3;
+    color: #FFFFFF;
+}
+
+QHeaderView::section {
+    background: #26262C;
+    border: none;
+    padding: 4px;
+}
+
+QScrollBar:vertical {
+    background: #1F1F25;
+    width: 10px;
+    margin: 0;
+}
+
+QScrollBar::handle:vertical {
+    background: #3C3C47;
+    min-height: 24px;
+    border-radius: 5px;
+}
+
+QScrollBar::handle:vertical:hover {
+    background: #4A4A57;
+}
+
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+    height: 0;
+}
+
+QScrollBar:horizontal {
+    background: #1F1F25;
+    height: 10px;
+    margin: 0;
+}
+
+QScrollBar::handle:horizontal {
+    background: #3C3C47;
+    min-width: 24px;
+    border-radius: 5px;
+}
+
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
+    width: 0;
+}
+
+QProgressDialog {
+    background: #26262C;
+}
+
+QToolTip {
+    background: #26262C;
+    color: #E8EBF2;
+    border: 1px solid #4772B3;
+    padding: 4px;
+}
