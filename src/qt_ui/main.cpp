@@ -35,7 +35,11 @@ struct Options {
     QString pmx;
     QString vmd;
     QString project;
+    QString image;
+    QString preset;
     QString screenshot;
+    QString export_gif;
+    QString export_sequence;
     QString export_png;
     QString bone;
     int quit_after_ms = 0;
@@ -60,6 +64,10 @@ void print_usage() {
         "  --pmx <path>          Load a PMX model\n"
         "  --vmd <path>          Load a VMD motion\n"
         "  --project <path>      Open a .msentara project\n"
+        "  --image <path>        2D mode: add an image layer\n"
+        "  --preset <path>       2D mode: import a .mschar2d character preset\n"
+        "  --export-gif <path>   Render the frame range to an animated GIF\n"
+        "  --export-sequence <d> Render the frame range to frame_NNNN.png\n"
         "  --bone <name|index>   Select and frame a bone on startup\n"
         "  --screenshot <png>    Save a window screenshot, then quit\n"
         "  --export-png <png>    Save the viewport framebuffer, then quit\n"
@@ -88,6 +96,14 @@ Options parse_options(int argc, char** argv) {
             take_value(argc, argv, i, options.vmd);
         } else if (arg == QStringLiteral("--project")) {
             take_value(argc, argv, i, options.project);
+        } else if (arg == QStringLiteral("--image")) {
+            take_value(argc, argv, i, options.image);
+        } else if (arg == QStringLiteral("--preset")) {
+            take_value(argc, argv, i, options.preset);
+        } else if (arg == QStringLiteral("--export-gif")) {
+            take_value(argc, argv, i, options.export_gif);
+        } else if (arg == QStringLiteral("--export-sequence")) {
+            take_value(argc, argv, i, options.export_sequence);
         } else if (arg == QStringLiteral("--screenshot")) {
             take_value(argc, argv, i, options.screenshot);
         } else if (arg == QStringLiteral("--export-png")) {
@@ -105,6 +121,14 @@ Options parse_options(int argc, char** argv) {
             options.vmd = arg.mid(6);
         } else if (arg.startsWith(QStringLiteral("--project="))) {
             options.project = arg.mid(10);
+        } else if (arg.startsWith(QStringLiteral("--image="))) {
+            options.image = arg.mid(8);
+        } else if (arg.startsWith(QStringLiteral("--preset="))) {
+            options.preset = arg.mid(9);
+        } else if (arg.startsWith(QStringLiteral("--export-gif="))) {
+            options.export_gif = arg.mid(13);
+        } else if (arg.startsWith(QStringLiteral("--export-sequence="))) {
+            options.export_sequence = arg.mid(18);
         } else if (arg.startsWith(QStringLiteral("--screenshot="))) {
             options.screenshot = arg.mid(13);
         } else if (arg.startsWith(QStringLiteral("--export-png="))) {
@@ -124,6 +148,12 @@ Options parse_options(int argc, char** argv) {
     }
     if (options.project.isEmpty()) {
         options.project = qEnvironmentVariable("MSENTARA_PROJECT");
+    }
+    if (options.image.isEmpty()) {
+        options.image = qEnvironmentVariable("MSENTARA_IMAGE");
+    }
+    if (options.preset.isEmpty()) {
+        options.preset = qEnvironmentVariable("MSENTARA_PRESET");
     }
     if (options.screenshot.isEmpty()) {
         options.screenshot = qEnvironmentVariable("MSENTARA_QT_SCREENSHOT");
@@ -181,12 +211,46 @@ int main(int argc, char** argv) {
             window.open_motion(options.vmd);
         }
     }
+    if (!options.preset.isEmpty()) {
+        window.open_2d_preset_from_args(options.preset);
+    }
+    if (!options.image.isEmpty()) {
+        window.open_2d_image(options.image);
+    }
 
     if (!options.bone.isEmpty()) {
         window.select_bone(options.bone);
     }
 
-    if (!options.screenshot.isEmpty() || !options.export_png.isEmpty()) {
+    if (!options.export_gif.isEmpty() || !options.export_sequence.isEmpty()) {
+        // Exports need a live context, so they run once the first frames have
+        // been presented.
+        const int delay = options.quit_after_ms > 0 ? options.quit_after_ms : 1500;
+        QTimer::singleShot(delay, &app, [&window, &app, gif = options.export_gif,
+                                         sequence = options.export_sequence,
+                                         screenshot = options.screenshot] {
+            if (!gif.isEmpty()) {
+                window.export_gif_to(gif);
+            }
+            if (!sequence.isEmpty()) {
+                window.export_png_sequence_to(sequence);
+            }
+            if (!screenshot.isEmpty()) {
+                QScreen* screen = window.screen();
+                QImage image;
+                if (screen != nullptr) {
+                    image = screen->grabWindow(window.winId()).toImage();
+                }
+                if (image.isNull()) {
+                    image = window.grab().toImage();
+                }
+                if (!image.isNull()) {
+                    image.save(screenshot);
+                }
+            }
+            QCoreApplication::quit();
+        });
+    } else if (!options.screenshot.isEmpty() || !options.export_png.isEmpty()) {
         const int delay = options.quit_after_ms > 0 ? options.quit_after_ms : 2500;
         QTimer::singleShot(
             delay, &app,

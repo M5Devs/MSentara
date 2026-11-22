@@ -28,11 +28,48 @@
 #include <string>
 #include <vector>
 
+#include "core/Layer2D.hpp"
 #include "core/Mesh.hpp"
+#include "core/OnionSkin.hpp"
 #include "platform/ImageIO.hpp"
 #include "qt_ui/ModelDocument.hpp"
+#include "qt_ui/Scene2DDocument.hpp"
 
 namespace {
+
+// The 2D cutout pass: one textured quad per layer, drawn with the layer's
+// world matrix through the pixel-space orthographic projection.
+const char* const kQuadVertexShader = R"(#version 330 core
+layout(location = 0) in vec2 a_position;
+layout(location = 1) in vec2 a_uv;
+
+uniform mat4 u_mvp;
+
+out vec2 v_uv;
+
+void main() {
+    v_uv = a_uv;
+    gl_Position = u_mvp * vec4(a_position, 0.0, 1.0);
+}
+)";
+
+const char* const kQuadFragmentShader = R"(#version 330 core
+in vec2 v_uv;
+
+uniform sampler2D u_texture;
+uniform vec4 u_tint;
+
+out vec4 o_color;
+
+void main() {
+    vec4 texel = texture(u_texture, v_uv);
+    float alpha = texel.a * u_tint.a;
+    if (alpha < 0.004) {
+        discard;
+    }
+    o_color = vec4(texel.rgb * u_tint.rgb, alpha);
+}
+)";
 
 struct LineVertex {
     ms::vec3 position{0.0f};
@@ -146,8 +183,13 @@ protected:
         painter.setRenderHint(QPainter::TextAntialiasing, true);
         paint_hud_panel(painter, rect().adjusted(0, 0, -1, -1), 9);
         painter.setPen(Qt::NoPen);
-        painter.setBrush(QColor(71, 114, 179));
+        painter.setBrush(QColor(20, 184, 166));
         painter.drawRoundedRect(QRect(1, 7, 3, height() - 15), 2, 2);
+
+        if (viewport_->mode() == ViewportWidget::Mode::TwoD) {
+            paint_2d(painter);
+            return;
+        }
 
         const ms::ModelDocument* document = viewport_->document();
         QFont font = painter.font();
@@ -207,6 +249,61 @@ protected:
     }
 
 private:
+    // 2D mode reports the selected cutout layer instead of a bone: its name,
+    // pixel position, rotation, scale and variant.
+    void paint_2d(QPainter& painter) {
+        QFont font = painter.font();
+        font.setBold(true);
+        font.setPointSizeF(10.5);
+        painter.setFont(font);
+
+        const ms::Scene2DDocument* document = viewport_->document_2d();
+        if (document == nullptr || !document->valid()) {
+            painter.setPen(QColor(200, 206, 218));
+            painter.drawText(QRect(14, 0, width() - 28, height()),
+                             Qt::AlignLeft | Qt::AlignVCenter,
+                             tr("2D mode  ·  no layers  ·  add an image in the "
+                                "2D Cutout dock"));
+            return;
+        }
+        const ms::Scene2D& scene = document->scene();
+        const ms::Layer2D* layer = scene.find(scene.selected());
+        painter.setPen(QColor(236, 238, 244));
+        if (layer == nullptr) {
+            painter.drawText(QRect(14, 6, width() - 28, 20),
+                             Qt::AlignLeft | Qt::AlignVCenter,
+                             tr("2D  ·  %1 layers  ·  click a layer to select")
+                                 .arg(static_cast<qulonglong>(scene.size())));
+        } else {
+            painter.drawText(
+                QRect(14, 6, width() - 28, 20), Qt::AlignLeft | Qt::AlignVCenter,
+                tr("LAYER  %1").arg(QString::fromStdString(layer->name)));
+            font.setBold(false);
+            font.setPointSizeF(9.0);
+            painter.setFont(font);
+            painter.setPen(QColor(160, 170, 190));
+            const ms::vec2 size = layer->active_size();
+            painter.drawText(
+                QRect(14, 27, width() - 28, 18),
+                Qt::AlignLeft | Qt::AlignVCenter,
+                tr("X %1    Y %2    ·    Rot %3°    ·    %4 x %5 px")
+                    .arg(static_cast<double>(layer->position.x), 0, 'f', 1)
+                    .arg(static_cast<double>(layer->position.y), 0, 'f', 1)
+                    .arg(static_cast<double>(layer->rotation), 0, 'f', 1)
+                    .arg(static_cast<double>(size.x), 0, 'f', 0)
+                    .arg(static_cast<double>(size.y), 0, 'f', 0));
+            painter.setPen(QColor(120, 132, 152));
+            QString variant = QString::fromStdString(layer->active_variant_name());
+            painter.drawText(
+                QRect(14, 41, width() - 28, 14), Qt::AlignLeft | Qt::AlignVCenter,
+                variant.isEmpty()
+                    ? tr("Frame %1").arg(viewport_->frame_2d())
+                    : tr("Variant  %1   ·   Frame %2")
+                          .arg(variant)
+                          .arg(viewport_->frame_2d()));
+        }
+    }
+
     ViewportWidget* viewport_;
 };
 
@@ -504,11 +601,35 @@ void ViewportWidget::initializeGL() {
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LEQUAL);
     glEnable(GL_PROGRAM_POINT_SIZE);
-    glClearColor(0.086f, 0.086f, 0.102f, 1.0f);
+    glClearColor(0.055f, 0.063f, 0.082f, 1.0f);  // Stitch base #0E1015
 
     build_shaders();
     build_grid();
     build_line_buffers();
+
+    // 2D cutout quad: four positions (rewritten per layer for its pixel size)
+    // and one shared index buffer.
+    glGenVertexArrays(1, &quad_vao_);
+    glGenBuffers(1, &quad_vbo_);
+    glBindVertexArray(quad_vao_);
+    glBindBuffer(GL_ARRAY_BUFFER, quad_vbo_);
+    glBufferData(GL_ARRAY_BUFFER,
+                 static_cast<GLsizeiptr>(4 * 4 * sizeof(float)), nullptr,
+                 GL_DYNAMIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE,
+                          static_cast<GLsizei>(4 * sizeof(float)), nullptr);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(
+        1, 2, GL_FLOAT, GL_FALSE, static_cast<GLsizei>(4 * sizeof(float)),
+        reinterpret_cast<const void*>(2 * sizeof(float)));
+    const GLuint quad_indices[6] = {0, 1, 2, 0, 2, 3};
+    GLuint quad_ebo = 0;
+    glGenBuffers(1, &quad_ebo);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, quad_ebo);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(quad_indices), quad_indices,
+                 GL_STATIC_DRAW);
+    glBindVertexArray(0);
 
     const ms::TextureData white = ms::make_white_texture();
     glGenTextures(1, &white_texture_);
@@ -579,6 +700,7 @@ void ViewportWidget::build_shaders() {
 
     mesh_program_ = link(kMeshVertexShader, kMeshFragmentShader);
     line_program_ = link(kLineVertexShader, kLineFragmentShader);
+    quad_program_ = link(kQuadVertexShader, kQuadFragmentShader);
 }
 
 void ViewportWidget::build_grid() {
@@ -722,8 +844,30 @@ void ViewportWidget::release_model_resources() {
     }
 }
 
+void ViewportWidget::release_2d_resources() {
+    for (auto& entry : textures_2d_) {
+        if (entry.second != 0) {
+            glDeleteTextures(1, &entry.second);
+        }
+    }
+    textures_2d_.clear();
+    if (quad_vao_ != 0) {
+        glDeleteVertexArrays(1, &quad_vao_);
+        quad_vao_ = 0;
+    }
+    if (quad_vbo_ != 0) {
+        glDeleteBuffers(1, &quad_vbo_);
+        quad_vbo_ = 0;
+    }
+    if (quad_program_ != 0) {
+        glDeleteProgram(quad_program_);
+        quad_program_ = 0;
+    }
+}
+
 void ViewportWidget::release_gl_resources() {
     release_model_resources();
+    release_2d_resources();
     if (grid_.vao != 0) {
         glDeleteVertexArrays(1, &grid_.vao);
         glDeleteBuffers(1, &grid_.vbo);
@@ -764,9 +908,14 @@ void ViewportWidget::render_scene() {
     glViewport(0, 0,
                static_cast<GLsizei>(std::lround(static_cast<double>(width()) * dpr)),
                static_cast<GLsizei>(std::lround(static_cast<double>(height()) * dpr)));
-    glClearColor(0.086f, 0.086f, 0.102f, 1.0f);
+    glClearColor(0.055f, 0.063f, 0.082f, 1.0f);  // Stitch base #0E1015
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     glEnable(GL_DEPTH_TEST);
+
+    if (mode_ == Mode::TwoD) {
+        render_scene_2d();
+        return;
+    }
 
     const float aspect = (height() > 0)
                              ? static_cast<float>(width()) / static_cast<float>(height())
@@ -1030,12 +1179,189 @@ void ViewportWidget::apply_axis_drag(int axis, int dx) {
 }
 
 // ---------------------------------------------------------------------------
+// 2D cutout mode
+// ---------------------------------------------------------------------------
+
+void ViewportWidget::set_2d_document(ms::Scene2DDocument* document) {
+    doc_2d_ = document;
+    update();
+}
+
+void ViewportWidget::scene_2d_changed() {
+    if (isValid()) {
+        makeCurrent();
+        for (auto& entry : textures_2d_) {
+            if (entry.second != 0) {
+                glDeleteTextures(1, &entry.second);
+            }
+        }
+        textures_2d_.clear();
+        doneCurrent();
+    }
+    update();
+}
+
+void ViewportWidget::set_mode(Mode mode) {
+    if (mode_ == mode) {
+        return;
+    }
+    mode_ = mode;
+    if (mode_ == Mode::TwoD) {
+        // The 2D camera is the same Camera type: orthographic, `distance` is
+        // the visible half-height in pixels and target.xy the pan.
+        camera_.target = ms::vec3(0.0f);
+        camera_.distance = 360.0f;
+        camera_.orthographic = true;
+        camera_.yaw = 0.0f;
+        camera_.pitch = 0.0f;
+        camera_.roll = 0.0f;
+    } else {
+        camera_.orthographic = false;
+        reset_camera();
+    }
+    if (handles_ != nullptr) {
+        handles_->setVisible(mode_ == Mode::ThreeD);
+    }
+    refresh_overlays();
+    update();
+}
+
+void ViewportWidget::set_onion_skin(bool enabled, int prev_frames,
+                                    int next_frames, float opacity) {
+    onion_.enabled = enabled;
+    onion_.prev_frames = std::max(0, prev_frames);
+    onion_.next_frames = std::max(0, next_frames);
+    onion_.opacity = std::clamp(opacity, 0.0f, 1.0f);
+    update();
+}
+
+void ViewportWidget::set_frame_2d(int frame) {
+    frame_2d_ = frame;
+    refresh_overlays();
+    update();
+}
+
+void ViewportWidget::set_frame_range_2d(int start, int end) {
+    frame_start_2d_ = std::min(start, end);
+    frame_end_2d_ = std::max(start, end);
+    update();
+}
+
+GLuint ViewportWidget::texture_for_path(const std::string& path) {
+    if (path.empty()) {
+        return 0;
+    }
+    const auto found = textures_2d_.find(path);
+    if (found != textures_2d_.end()) {
+        return found->second;
+    }
+    const ms::TextureData decoded = ms::load_texture_file_2d(path);
+    GLuint texture = 0;
+    if (decoded.valid()) {
+        glGenTextures(1, &texture);
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, decoded.width, decoded.height, 0,
+                     GL_RGBA, GL_UNSIGNED_BYTE, decoded.pixels.data());
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+    // A failed decode is cached as 0 so a missing file is not re-read per frame.
+    textures_2d_[path] = texture;
+    return texture;
+}
+
+void ViewportWidget::draw_layers_2d(const ms::vec4& tint, float opacity) {
+    if (doc_2d_ == nullptr || quad_program_ == 0 || quad_vao_ == 0) {
+        return;
+    }
+    const float aspect = (height() > 0)
+                             ? static_cast<float>(width()) /
+                                   static_cast<float>(height())
+                             : 1.0f;
+    const ms::mat4 view_proj = camera_.projection_matrix_2d(aspect);
+    const ms::Scene2D& scene = doc_2d_->scene();
+
+    glUseProgram(quad_program_);
+    glBindVertexArray(quad_vao_);
+    glActiveTexture(GL_TEXTURE0);
+    glUniform1i(glGetUniformLocation(quad_program_, "u_texture"), 0);
+    const GLint mvp_location = glGetUniformLocation(quad_program_, "u_mvp");
+    const GLint tint_location = glGetUniformLocation(quad_program_, "u_tint");
+
+    for (ms::LayerId id : scene.draw_order()) {
+        const ms::Layer2D& layer = scene.layers()[static_cast<std::size_t>(id)];
+        if (!layer.visible) {
+            continue;
+        }
+        const std::string& path = layer.active_image_path();
+        const ms::vec2 size = layer.active_size();
+        if (path.empty() || size.x <= 0.0f || size.y <= 0.0f) {
+            continue;
+        }
+        const GLuint texture = texture_for_path(path);
+        if (texture == 0) {
+            continue;
+        }
+        // Pixel-space quad, y down, uv (0,0) at the top-left: the 2D image
+        // decoder does not flip rows, so this matches the file's orientation.
+        const float vertices[16] = {
+            0.0f,    0.0f,     0.0f, 0.0f, size.x, 0.0f,     1.0f, 0.0f,
+            size.x,  size.y,   1.0f, 1.0f, 0.0f,  size.y,   0.0f, 1.0f};
+        glBindBuffer(GL_ARRAY_BUFFER, quad_vbo_);
+        glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(vertices), vertices);
+
+        const ms::mat4 mvp = view_proj * scene.world_matrix(id);
+        glUniformMatrix4fv(mvp_location, 1, GL_FALSE, glm::value_ptr(mvp));
+        glUniform4f(tint_location, tint.x * layer.tint.x, tint.y * layer.tint.y,
+                    tint.z * layer.tint.z,
+                    tint.w * layer.tint.w * layer.opacity * opacity);
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, nullptr);
+    }
+    glBindVertexArray(0);
+}
+
+void ViewportWidget::render_scene_2d() {
+    glDisable(GL_DEPTH_TEST);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+    if (doc_2d_ != nullptr && doc_2d_->valid()) {
+        if (onion_.enabled) {
+            const std::vector<ms::OnionFrame> ghosts = ms::onion_skin_window(
+                onion_, frame_2d_, frame_start_2d_, frame_end_2d_);
+            if (!ghosts.empty()) {
+                // Sampling a ghost rewrites the live layer transforms, so the
+                // current frame's pose is restored before it is drawn.
+                const std::vector<ms::Layer2D> saved = doc_2d_->scene().layers();
+                for (const ms::OnionFrame& ghost : ghosts) {
+                    doc_2d_->apply_frame(static_cast<float>(ghost.frame));
+                    draw_layers_2d(ms::onion_ghost_tint(ghost.offset,
+                                                        onion_.opacity),
+                                   1.0f);
+                }
+                doc_2d_->scene().layers() = saved;
+            }
+        }
+        draw_layers_2d(ms::vec4(1.0f), 1.0f);
+    }
+
+    glDisable(GL_BLEND);
+    glEnable(GL_DEPTH_TEST);
+}
+
+// ---------------------------------------------------------------------------
 // Input
 // ---------------------------------------------------------------------------
 
 void ViewportWidget::mousePressEvent(QMouseEvent* event) {
     setFocus();
     last_pos_ = event->pos();
+    press_pos_ = event->pos();
+    press_was_left_ = (event->button() == Qt::LeftButton) &&
+                      (event->modifiers() & (Qt::ShiftModifier | Qt::AltModifier)) == 0;
 
     if (event->button() == Qt::RightButton) {
         nav_ = NavMode::Orbit;
@@ -1080,7 +1406,29 @@ void ViewportWidget::mouseMoveEvent(QMouseEvent* event) {
 }
 
 void ViewportWidget::mouseReleaseEvent(QMouseEvent* event) {
+    const bool was_click =
+        press_was_left_ && event->button() == Qt::LeftButton &&
+        (event->pos() - press_pos_).manhattanLength() < 5;
+    press_was_left_ = false;
     nav_ = NavMode::None;
+    if (was_click && mode_ == Mode::TwoD && doc_2d_ != nullptr &&
+        doc_2d_->valid() && width() > 0 && height() > 0) {
+        const ms::vec2 normalized(
+            static_cast<float>(event->pos().x()) / static_cast<float>(width()),
+            static_cast<float>(event->pos().y()) / static_cast<float>(height()));
+        const float aspect = static_cast<float>(width()) /
+                             static_cast<float>(height());
+        const ms::vec2 world = camera_.screen_to_world_2d(normalized, aspect);
+        // A miss keeps the current layer: clearing on empty space would empty
+        // the 2D dock every time the user clicks the background.
+        const ms::LayerId picked = doc_2d_->scene().pick_layer(world);
+        if (picked >= 0) {
+            doc_2d_->select(picked);
+            emit layer_selected(static_cast<int>(picked));
+        }
+        refresh_overlays();
+        update();
+    }
     QOpenGLWidget::mouseReleaseEvent(event);
 }
 

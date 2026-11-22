@@ -140,7 +140,11 @@ cmake --build build -j 1
 `-DMSENTARA_BUILD_QT=OFF` skips it, and the Emscripten build (`MSENTARA_WEB=ON`)
 never includes it. The Qt app takes the same `--pmx` / `--vmd` / `--project`
 flags plus `--bone <name|index>` to frame a bone on startup, and it reuses the
-existing project format, image decoding and audio playback.
+existing project format, image decoding and audio playback. For 2D work it adds
+`--image <file>` (add a cutout layer) and `--preset <file>` (import a
+`.mschar2d` character preset); `--export-gif <file>` and
+`--export-sequence <dir>` render the frame range headlessly, which is what the
+Qt CI job uses to prove the pipeline end to end.
 
 Its layout follows MMD's three-zone studio arrangement:
 
@@ -151,10 +155,16 @@ Its layout follows MMD's three-zone studio arrangement:
   bottom-right **Local/Global · Rot/Move** handle box edits the selected bone by
   dragging the X/Y/Z rows.
 - **Left dock** — `Frame Manipulation`: frame field, transport, frame range,
-  timeline scrubber, audio waveform and the Camera/Bones/Morphs track list.
-- **Bottom dock** — the five-panel `MMD Control Strip`: interpolation curve with
-  presets, model manipulation, bone manipulation, the four facial slots
-  (Eyes/Mouth/Brow/Other) and view/playback controls.
+  timeline scrubber, audio waveform and an interactive **dope sheet**
+  (Camera/Bones/Morphs in 3D, one row per layer in 2D) whose keys can be
+  clicked, copied, pasted and deleted.
+- **Bottom dock** — the five-panel `MMD Control Strip`: a **draggable Bezier
+  editor** with presets, model manipulation, bone manipulation, the four facial
+  slots (Eyes/Mouth/Brow/Other) and view/playback controls.
+
+The theme is a dark "cyber studio" skin (`#0E1015` base, `#12151C`/`#161922`
+panels, Miku-teal `#14B8A6` and cool-blue `#4772B3` accents) with a status strip
+across the top: wordmark, project/FPS/model pills and a 3D/2D mode switch.
 
 ### 2D cutout mode
 
@@ -176,6 +186,13 @@ layer, bottom to top):
 given, `MSENTARA_PRESET` a preset path, and `MSENTARA_VARIANT` a single variant
 spec. A project's `editor_mode` reopens the right mode, and the 2D scene,
 tracks, sprite variants and image paths travel with it.
+
+The Qt frontend has the same mode: `--image` / `--preset` add layers, the
+`2D Cutout` dock lists the layers with their sprite-variant stepper, onion skin
+(past = cool blue, future = warm orange, faded with distance), preset
+import/export and auto lip-sync. Clicking a layer in the viewport selects it
+(pixel-space picking through the layer's world matrix), and PNG-sequence/GIF
+exports omit the onion ghosts.
 
 ### Audio and lip sync
 
@@ -276,7 +293,8 @@ src/
   core/       Scene, camera, timeline, transform, mesh — no rendering code
   platform/   sokol (window, input, gfx) wrapper and the GPU renderer
   ui/         Dear ImGui docking layout, theme, and ImGuizmo wiring
-  qt_ui/      Qt 6 desktop frontend (MSentaraQt): window, panels, GL viewport
+  qt_ui/      Qt 6 desktop frontend (MSentaraQt): window, panels, GL viewport,
+              2D cutout document, dope sheet and Bezier editor widgets
   formats/    File-format parsers (PMX/VMD)
 tests/        Unit tests for src/core, driven by CTest
 cmake/        Dependency fetching, warning flags, and the web shell

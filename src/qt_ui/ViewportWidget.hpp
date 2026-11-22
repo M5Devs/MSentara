@@ -20,13 +20,17 @@
 #include <QOpenGLFunctions_3_3_Core>
 #include <QOpenGLWidget>
 #include <QPoint>
+#include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "core/Camera.hpp"
 #include "core/Math.hpp"
+#include "core/OnionSkin.hpp"
 
 namespace ms {
 class ModelDocument;
+class Scene2DDocument;
 }
 
 class QMouseEvent;
@@ -47,6 +51,10 @@ class ViewportWidget : public QOpenGLWidget,
                        protected QOpenGLFunctions_3_3_Core {
     Q_OBJECT
 public:
+    // 3D renders the skinned PMX mesh; 2D renders the cutout Scene2D with an
+    // orthographic pixel-space camera (the same Camera type, per core).
+    enum class Mode { ThreeD, TwoD };
+
     explicit ViewportWidget(QWidget* parent = nullptr);
     ~ViewportWidget() override;
 
@@ -55,6 +63,28 @@ public:
     // buffers and textures are rebuilt and the camera frames the mesh.
     void set_document(ms::ModelDocument* document);
     void model_changed();
+
+    // The 2D cutout document drawn in TwoD mode.
+    void set_2d_document(ms::Scene2DDocument* document);
+    // Textures are (re)uploaded lazily from the layer image paths; call this
+    // after loading images or switching variants so the cache is refreshed.
+    void scene_2d_changed();
+
+    void set_mode(Mode mode);
+    Mode mode() const { return mode_; }
+
+    // Onion skinning is viewport-only: the exporters never draw ghosts.
+    void set_onion_skin(bool enabled, int prev_frames, int next_frames,
+                        float opacity);
+    const ms::OnionSkinSettings& onion_skin() const { return onion_; }
+
+    // The frame the 2D pass draws and its onion ghosts sample around. The
+    // range bounds the ghosts, exactly like the sokol editor's onion window.
+    void set_frame_2d(int frame);
+    void set_frame_range_2d(int start, int end);
+    int frame_2d() const { return frame_2d_; }
+
+    const ms::Scene2DDocument* document_2d() const { return doc_2d_; }
 
     ms::Camera& camera() { return camera_; }
     const ms::Camera& camera() const { return camera_; }
@@ -91,6 +121,7 @@ public:
 
 signals:
     void bone_selected(int bone);
+    void layer_selected(int layer);
     void handle_mode_changed(bool local, bool rotate);
     // Emitted after an axis-handle drag edits the pose, so the panels can
     // refresh their values.
@@ -124,6 +155,10 @@ private:
     void layout_overlays();
 
     void render_scene();
+    void render_scene_2d();
+    void draw_layers_2d(const ms::vec4& tint, float opacity);
+    GLuint texture_for_path(const std::string& path);
+    void release_2d_resources();
     void draw_grid(const ms::mat4& view_proj);
     void draw_mesh(const ms::mat4& view_proj);
     void draw_bones(const ms::mat4& view_proj);
@@ -140,6 +175,17 @@ private:
     GLsizeiptr line_capacity_ = 0;
     std::vector<GLuint> textures_;
     GLuint white_texture_ = 0;
+
+    ms::Scene2DDocument* doc_2d_ = nullptr;
+    Mode mode_ = Mode::ThreeD;
+    ms::OnionSkinSettings onion_;
+    int frame_2d_ = 1;
+    int frame_start_2d_ = 1;
+    int frame_end_2d_ = 60;
+    GLuint quad_program_ = 0;
+    GLuint quad_vao_ = 0;
+    GLuint quad_vbo_ = 0;
+    std::unordered_map<std::string, GLuint> textures_2d_;
     bool show_grid_ = true;
     bool show_model_ = true;
     bool show_bones_ = true;
@@ -154,4 +200,6 @@ private:
     enum class NavMode { None, Orbit, Pan };
     NavMode nav_ = NavMode::None;
     QPoint last_pos_;
+    QPoint press_pos_;
+    bool press_was_left_ = false;
 };

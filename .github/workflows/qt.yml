@@ -1,0 +1,164 @@
+# MSentara — Qt 6 desktop frontend CI
+# Copyright (C) 2026 The MSentara Authors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Builds and smoke-tests MSentaraQt (src/qt_ui) on Linux and Windows.
+#
+# The main ci.yml already builds the core, the sokol desktop app and the web
+# bundle; this workflow adds the Qt frontend, which is the one target that needs
+# a Qt 6 SDK. Both jobs also run the unit tests, because the Qt build is a
+# second configuration of the same tree and has to keep the core green.
+#
+# The Linux job renders headlessly (Xvfb + llvmpipe) and exports a GIF and a PNG
+# sequence, which exercises the whole pipeline: GL viewport, 2D cutout, onion
+# skin suppression, image write-out. The artifacts are uploaded so a failed
+# frame can be inspected.
+
+name: Qt Desktop
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: qt-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux (Qt 6)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      # Retried: the hosted runner intermittently cannot reach the Ubuntu
+      # mirror, which fails the job before CMake ever runs.
+      - name: Install Qt 6 and headless GL
+        run: |
+          for attempt in 1 2 3; do
+            if sudo apt-get update &&
+               sudo apt-get install -y --no-install-recommends \
+                 ninja-build \
+                 qt6-base-dev qt6-base-dev-tools libqt6openglwidgets6 \
+                 libgl1-mesa-dev libglx-dev \
+                 libx11-dev libxcursor-dev libxi-dev libxext-dev \
+                 libxrandr-dev libxinerama-dev \
+                 xvfb x11-utils mesa-utils; then
+              exit 0
+            fi
+            echo "apt attempt $attempt failed; retrying in 15s" >&2
+            sleep 15
+          done
+          echo "apt failed after 3 attempts" >&2
+          exit 1
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DMSENTARA_BUILD_QT=ON
+
+      # -j 2 keeps peak memory modest (sokol and glm are large translation
+      # units); the Qt widgets themselves are heavy too.
+      - name: Build
+        run: cmake --build build -j 2
+
+      # A silent "Qt 6 not found -> skipping" would turn the smoke test below
+      # into a confusing failure, so assert the target exists first.
+      - name: Verify MSentaraQt was built
+        run: test -x build/src/qt_ui/MSentaraQt
+
+      - name: Unit tests
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Headless render and export smoke test
+        run: |
+          python3 scripts/make_synthetic_mmd.py qt-assets
+          Xvfb :99 -screen 0 1600x1000x24 &
+          sleep 2
+          export DISPLAY=:99
+          export LIBGL_ALWAYS_SOFTWARE=1
+          export GALLIUM_DRIVER=llvmpipe
+          export MESA_GL_VERSION_OVERRIDE=4.5
+          export MESA_GLSL_VERSION_OVERRIDE=450
+          ./build/src/qt_ui/MSentaraQt \
+            --project qt-assets/synthetic.msentara \
+            --export-gif qt-smoke.gif \
+            --export-sequence qt-frames \
+            --screenshot qt-window.png
+          test -s qt-smoke.gif
+          test -s qt-window.png
+          # 60 frames of the synthetic project (frame_start..frame_end).
+          test "$(ls qt-frames | wc -l)" -eq 60
+          identify qt-smoke.gif | head -3
+
+      - name: Upload smoke artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qt-smoke-linux
+          path: |
+            qt-window.png
+            qt-smoke.gif
+            qt-frames/
+          if-no-files-found: warn
+
+  windows:
+    name: Windows (Qt 6)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Ninja
+        uses: seanmiddleditch/gha-setup-ninja@v5
+
+      # Qt 6 from the official binaries; Widgets and OpenGLWidgets are part of
+      # the qtbase module this action installs by default.
+      - name: Install Qt 6
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.7.2'
+          cache: true
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DMSENTARA_BUILD_QT=ON
+          -DCMAKE_PREFIX_PATH="$env:QT_ROOT_DIR"
+
+      - name: Build
+        run: cmake --build build -j 2
+
+      - name: Unit tests
+        run: ctest --test-dir build --output-on-failure
+
+      # The runner has a desktop session, so the normal platform plugin runs.
+      # QT_OPENGL=software selects the bundled software rasteriser when the
+      # VM's GPU driver cannot provide a 3.3 core context.
+      - name: Headless render smoke test
+        env:
+          QT_OPENGL: software
+          MSENTARA_QT_QUIT_MS: '4000'
+        run: |
+          python scripts/make_synthetic_mmd.py qt-assets
+          ./build/src/qt_ui/MSentaraQt `
+            --project qt-assets/synthetic.msentara `
+            --export-gif qt-smoke.gif `
+            --screenshot qt-window.png
+          if (!(Test-Path qt-window.png)) { throw "no window screenshot" }
+          if (!(Test-Path qt-smoke.gif)) { throw "no GIF exported" }
+          Get-Item qt-window.png, qt-smoke.gif | Format-Table Name, Length
+
+      - name: Upload smoke artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qt-smoke-windows
+          path: |
+            qt-window.png
+            qt-smoke.gif
+          if-no-files-found: warn

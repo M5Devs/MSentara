@@ -426,3 +426,17 @@ Durable traps (details in `2026-11-22.md`):
 - Window minimum ~1560x940 (left dock 264 + strip 200/175/300/360/190).
 - Headless verify: Xvfb :77 + llvmpipe + `--screenshot/--export-png/
   --quit-after/--bone`; `scripts/make_synthetic_mmd.py` builds a rig + VMD.
+
+## Qt 10B (2D mode, dope sheet, Bezier editor, exports, Qt CI)
+
+Detail in `2026-11-22.md`. The load-bearing rules:
+- `Scene2DDocument` samples 2D tracks against a captured **rest pose**, never
+  the live layers (else scrubbing drifts); `reload_rest_pose()` after a preset.
+- 2D = one textured quad per layer through `Camera::projection_matrix_2d`;
+  `distance` is the visible half-height; textures lazy-cached per path.
+- Onion ghosts mutate+restore the live layers, so **exports must disable onion
+  skin** or the ghosts are baked into the GIF/PNG frames.
+- `AnimationClip::find_bone/find_scalar` are const-only; `bone()/scalar()`
+  create on miss — check `find_*` first.
+- Headless: `--image/--preset`, `--export-gif`, `--export-sequence`; CI is
+  `.github/workflows/qt.yml` (Linux apt Qt6 + Xvfb, Windows install-qt-action).

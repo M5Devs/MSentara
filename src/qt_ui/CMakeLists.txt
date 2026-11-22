@@ -25,10 +25,12 @@ add_executable(MSentaraQt
     main.cpp
     MainWindow.cpp
     ModelDocument.cpp
+    Scene2DDocument.cpp
     ViewportWidget.cpp
     Widgets.cpp
     MainWindow.hpp
     ModelDocument.hpp
+    Scene2DDocument.hpp
     ViewportWidget.hpp
     Widgets.hpp
     ../platform/ImageIO.cpp

@@ -18,18 +18,25 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QButtonGroup>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QColor>
 #include <QCompleter>
 #include <QDir>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QDockWidget>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFormLayout>
 #include <QGridLayout>
+#include <QGroupBox>
 #include <QHBoxLayout>
+#include <QListWidget>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -40,6 +47,7 @@
 #include <QSpinBox>
 #include <QStatusBar>
 #include <QStringList>
+#include <QStyle>
 #include <QToolButton>
 #include <QTreeWidget>
 #include <QVBoxLayout>
@@ -50,6 +58,7 @@
 #include <vector>
 
 #include "core/GifExport.hpp"
+#include "core/LipSync.hpp"
 #include "core/ProjectIO.hpp"
 #include "platform/ImageIO.hpp"
 #include "qt_ui/ViewportWidget.hpp"
@@ -136,7 +145,15 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 
     viewport_ = new ViewportWidget(this);
     viewport_->set_document(&doc_);
-    setCentralWidget(viewport_);
+    viewport_->set_2d_document(&scene2d_);
+
+    auto* central = new QWidget(this);
+    auto* central_layout = new QVBoxLayout(central);
+    central_layout->setContentsMargins(0, 0, 0, 0);
+    central_layout->setSpacing(0);
+    central_layout->addWidget(build_studio_strip(central));
+    central_layout->addWidget(viewport_, 1);
+    setCentralWidget(central);
 
     pending_bezier_ = ms::Bezier::linear();
     timeline_.frame_start = 1;
@@ -147,6 +164,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     build_menus();
     build_left_dock();
     build_bottom_dock();
+    build_2d_dock();
 
     status_label_ = new QLabel(tr("Ready"), this);
     statusBar()->addPermanentWidget(status_label_, 1);
@@ -160,6 +178,8 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
             &MainWindow::on_bone_selected);
     connect(viewport_, &ViewportWidget::pose_edited, this,
             &MainWindow::on_pose_edited);
+    connect(viewport_, &ViewportWidget::layer_selected, this,
+            &MainWindow::on_layer_selected);
 
     bezier_preview_->set_bezier(pending_bezier_);
     audio_.set_volume(0.8f);
@@ -207,6 +227,16 @@ void MainWindow::build_menus() {
         }
     });
 
+    QAction* open_image_action = file->addAction(tr("Open 2D &Image…"));
+    connect(open_image_action, &QAction::triggered, this, [this] {
+        const QString path = QFileDialog::getOpenFileName(
+            this, tr("Open 2D image"), QString(),
+            tr("Images (*.png *.jpg *.jpeg *.bmp *.tga);;All files (*)"));
+        if (!path.isEmpty()) {
+            open_2d_image(path);
+        }
+    });
+
     file->addSeparator();
 
     QAction* open_project_action = file->addAction(tr("Open &Project…"));
@@ -230,12 +260,38 @@ void MainWindow::build_menus() {
         }
     });
 
+    QAction* import_preset_action =
+        file->addAction(tr("&Import Character Preset…"));
+    connect(import_preset_action, &QAction::triggered, this, [this] {
+        const QString path = QFileDialog::getOpenFileName(
+            this, tr("Import character preset"), QString(),
+            tr("MSentara character (*.mschar2d);;All files (*)"));
+        if (!path.isEmpty()) {
+            import_char2d(path);
+        }
+    });
+    QAction* export_preset_action =
+        file->addAction(tr("E&xport Character Preset…"));
+    connect(export_preset_action, &QAction::triggered, this, [this] {
+        const QString path = QFileDialog::getSaveFileName(
+            this, tr("Export character preset"),
+            QStringLiteral("character.mschar2d"),
+            tr("MSentara character (*.mschar2d)"));
+        if (!path.isEmpty()) {
+            export_char2d(path);
+        }
+    });
+
     file->addSeparator();
 
     QAction* export_png_action = file->addAction(tr("Export &PNG…"));
     connect(export_png_action, &QAction::triggered, this,
             &MainWindow::export_png);
-    QAction* export_gif_action = file->addAction(tr("Export &GIF…"));
+    QAction* export_sequence_action =
+        file->addAction(tr("Export PNG &Sequence…"));
+    connect(export_sequence_action, &QAction::triggered, this,
+            &MainWindow::export_png_sequence);
+    QAction* export_gif_action = file->addAction(tr("Export Animated &GIF…"));
     connect(export_gif_action, &QAction::triggered, this,
             &MainWindow::export_gif);
 
@@ -275,10 +331,25 @@ void MainWindow::build_menus() {
         viewport_->update();
     });
 
+    QAction* onion = view->addAction(tr("&Onion Skin"));
+    onion->setCheckable(true);
+    connect(onion, &QAction::toggled, this, [this](bool on) {
+        if (onion_check_ != nullptr) {
+            QSignalBlocker blocker(onion_check_);
+            onion_check_->setChecked(on);
+        }
+        apply_onion_skin();
+    });
+
     view->addSeparator();
     QAction* reset_camera = view->addAction(tr("&Reset Camera"));
     connect(reset_camera, &QAction::triggered, this,
             [this] { viewport_->reset_camera(); });
+
+    QMenu* tools = menuBar()->addMenu(tr("&Tools"));
+    QAction* lipsync_action = tools->addAction(tr("Auto &Lip-Sync…"));
+    connect(lipsync_action, &QAction::triggered, this,
+            &MainWindow::open_lipsync);
 
     QMenu* help = menuBar()->addMenu(tr("&Help"));
     QAction* about = help->addAction(tr("&About MSentara Qt"));
@@ -290,6 +361,70 @@ void MainWindow::build_menus() {
                "OpenGL 3.3 viewport · PMX/VMD import · CPU skinning · "
                "cel shading · MMD axis handles"));
     });
+}
+
+// ---------------------------------------------------------------------------
+// Studio strip: badge, status pills, segmented 3D/2D mode toggle
+// ---------------------------------------------------------------------------
+
+QWidget* MainWindow::build_studio_strip(QWidget* parent) {
+    auto* strip = new QFrame(parent);
+    strip->setObjectName(QStringLiteral("studioStrip"));
+    strip->setFixedHeight(40);
+    auto* layout = new QHBoxLayout(strip);
+    layout->setContentsMargins(10, 5, 10, 5);
+    layout->setSpacing(8);
+
+    auto* badge = new QLabel(QStringLiteral("M"), strip);
+    badge->setObjectName(QStringLiteral("studioBadge"));
+    badge->setAlignment(Qt::AlignCenter);
+    badge->setFixedSize(24, 24);
+    layout->addWidget(badge);
+
+    auto* wordmark = new QLabel(QStringLiteral("MSENTARA"), strip);
+    wordmark->setObjectName(QStringLiteral("studioWordmark"));
+    layout->addWidget(wordmark);
+
+    layout->addSpacing(6);
+    project_pill_ = new QLabel(tr("Untitled project"), strip);
+    project_pill_->setObjectName(QStringLiteral("statusPill"));
+    layout->addWidget(project_pill_);
+
+    fps_pill_ = new QLabel(tr("30 FPS"), strip);
+    fps_pill_->setObjectName(QStringLiteral("statusPill"));
+    layout->addWidget(fps_pill_);
+
+    model_pill_ = new QLabel(tr("No model"), strip);
+    model_pill_->setObjectName(QStringLiteral("statusPill"));
+    layout->addWidget(model_pill_);
+
+    layout->addStretch(1);
+
+    auto* toggle = new QFrame(strip);
+    toggle->setObjectName(QStringLiteral("modeToggle"));
+    auto* toggle_layout = new QHBoxLayout(toggle);
+    toggle_layout->setContentsMargins(2, 2, 2, 2);
+    toggle_layout->setSpacing(2);
+    mode_3d_button_ = new QToolButton(toggle);
+    mode_3d_button_->setText(tr("3D Mode"));
+    mode_3d_button_->setCheckable(true);
+    mode_3d_button_->setChecked(true);
+    mode_2d_button_ = new QToolButton(toggle);
+    mode_2d_button_->setText(tr("2D Mode"));
+    mode_2d_button_->setCheckable(true);
+    auto* group = new QButtonGroup(this);
+    group->setExclusive(true);
+    group->addButton(mode_3d_button_);
+    group->addButton(mode_2d_button_);
+    toggle_layout->addWidget(mode_3d_button_);
+    toggle_layout->addWidget(mode_2d_button_);
+    layout->addWidget(toggle);
+
+    connect(mode_3d_button_, &QToolButton::clicked, this,
+            [this] { set_mode_2d(false); });
+    connect(mode_2d_button_, &QToolButton::clicked, this,
+            [this] { set_mode_2d(true); });
+    return strip;
 }
 
 // ---------------------------------------------------------------------------
@@ -385,14 +520,32 @@ void MainWindow::build_left_dock() {
     waveform_ = new AudioWaveformWidget(panel);
     layout->addWidget(waveform_);
 
-    auto* tracks_label = new QLabel(tr("TRACKS"), panel);
+    auto* sheet_header = new QHBoxLayout();
+    sheet_header->setSpacing(4);
+    auto* tracks_label = new QLabel(tr("DOPE SHEET"), panel);
     tracks_label->setObjectName(QStringLiteral("sectionLabel"));
-    layout->addWidget(tracks_label);
-    tracks_tree_ = new QTreeWidget(panel);
-    tracks_tree_->setHeaderHidden(true);
-    tracks_tree_->setMinimumHeight(180);
-    tracks_tree_->setSelectionMode(QAbstractItemView::SingleSelection);
-    layout->addWidget(tracks_tree_, 1);
+    sheet_header->addWidget(tracks_label);
+    sheet_header->addStretch(1);
+    const auto make_key_button = [panel](const QString& text,
+                                         const QString& tip) {
+        auto* button = new QToolButton(panel);
+        button->setText(text);
+        button->setToolTip(tip);
+        button->setAutoRaise(true);
+        return button;
+    };
+    copy_key_button_ = make_key_button(tr("Copy"), tr("Copy the selected key"));
+    paste_key_button_ =
+        make_key_button(tr("Paste"), tr("Paste it at the current frame"));
+    delete_key_button_ =
+        make_key_button(tr("Del"), tr("Delete the selected key"));
+    sheet_header->addWidget(copy_key_button_);
+    sheet_header->addWidget(paste_key_button_);
+    sheet_header->addWidget(delete_key_button_);
+    layout->addLayout(sheet_header);
+
+    dope_sheet_ = new DopeSheetWidget(panel);
+    layout->addWidget(dope_sheet_, 1);
 
     connect(frame_spin_, QOverload<int>::of(&QSpinBox::valueChanged), this,
             &MainWindow::on_frame_changed);
@@ -417,23 +570,22 @@ void MainWindow::build_left_dock() {
                 timeline_slider_->setRange(timeline_.frame_start,
                                            timeline_.frame_end);
             });
-    connect(tracks_tree_, &QTreeWidget::itemClicked, this,
-            [this](QTreeWidgetItem* item, int) {
-                if (item == nullptr) {
-                    return;
-                }
-                const QVariant item_data = item->data(0, Qt::UserRole);
-                if (!item_data.isValid()) {
-                    return;
-                }
-                const int bone = item_data.toInt();
-                if (bone >= 0) {
-                    on_bone_combo_changed(bone);
-                }
-            });
+    connect(dope_sheet_, &DopeSheetWidget::frame_requested, this,
+            &MainWindow::on_frame_changed);
+    connect(dope_sheet_, &DopeSheetWidget::key_activated, this,
+            &MainWindow::on_dope_key);
+    connect(dope_sheet_, &DopeSheetWidget::row_activated, this,
+            &MainWindow::on_dope_row);
+    connect(copy_key_button_, &QToolButton::clicked, this,
+            &MainWindow::copy_key);
+    connect(paste_key_button_, &QToolButton::clicked, this,
+            &MainWindow::paste_key);
+    connect(delete_key_button_, &QToolButton::clicked, this,
+            &MainWindow::delete_key);
 
     dock->setWidget(panel);
     addDockWidget(Qt::LeftDockWidgetArea, dock);
+    dock_left_ = dock;
     rebuild_tracks_tree();
 }
 
@@ -495,6 +647,10 @@ void MainWindow::build_interpolation_panel(QVBoxLayout* layout) {
     QWidget* parent = layout->parentWidget();
     bezier_preview_ = new BezierPreviewWidget(parent);
     layout->addWidget(bezier_preview_);
+    // Dragging a control handle writes the curve onto the selected key as it
+    // moves, so the easing preview is the editor, not just a readout.
+    connect(bezier_preview_, &BezierPreviewWidget::bezier_edited, this,
+            &MainWindow::on_bezier_edited);
 
     auto* grid = new QGridLayout();
     grid->setHorizontalSpacing(4);
@@ -948,8 +1104,18 @@ bool MainWindow::open_project(const QString& path) {
         doc_.evaluate();
     }
 
+    if (scene2d_.load_from_project(project)) {
+        if (!scene2d_.scene().empty() && scene2d_.selected() < 0) {
+            scene2d_.select(0);
+        }
+        viewport_->scene_2d_changed();
+        refresh_2d_dock();
+        set_mode_2d(project.editor_mode == "2d");
+    }
+
     refresh_morph_panels();
     refresh_bone_panel();
+    rebuild_tracks_tree();
     update_frame_widgets();
     apply_frame(timeline_.current_frame, 0.0f);
     viewport_->update();
@@ -980,6 +1146,8 @@ bool MainWindow::save_project(const QString& path) {
 
     project.ik_enabled = ik_check_->isChecked();
     project.physics_enabled = physics_check_->isChecked();
+    project.editor_mode = mode_2d_ ? "2d" : "3d";
+    scene2d_.store_to_project(project);
 
     if (doc_.valid()) {
         const std::vector<float>& weights = doc_.morphs().weights();
@@ -1108,6 +1276,12 @@ void MainWindow::set_playing(bool playing) {
 }
 
 void MainWindow::apply_frame(float frame, float dt) {
+    if (mode_2d_) {
+        scene2d_.apply_frame(frame);
+        viewport_->set_frame_2d(static_cast<int>(std::lround(frame)));
+        viewport_->set_frame_range_2d(timeline_.frame_start,
+                                      timeline_.frame_end);
+    }
     if (doc_.valid()) {
         if (doc_.has_motion()) {
             doc_.apply_animation(frame);
@@ -1144,6 +1318,9 @@ void MainWindow::update_frame_widgets() {
         waveform_->set_playhead(timeline_.current_frame,
                                 static_cast<double>(timeline_.fps));
     }
+    if (dope_sheet_ != nullptr) {
+        dope_sheet_->set_current_frame(frame);
+    }
     updating_widgets_ = false;
 }
 
@@ -1151,6 +1328,9 @@ void MainWindow::set_frame_end_from_clip() {
     int end = 250;
     if (doc_.has_motion()) {
         end = std::max(1, doc_.clip().frame_end());
+    }
+    for (const ms::Layer2DTrack& track : scene2d_.tracks()) {
+        end = std::max(end, track.frame_end());
     }
     timeline_.frame_end = std::max(timeline_.frame_start, end);
     timeline_slider_->setRange(timeline_.frame_start, timeline_.frame_end);
@@ -1387,7 +1567,55 @@ void MainWindow::apply_bezier_preset(int which) {
     apply_bezier_to_selected_key();
 }
 
+void MainWindow::on_bezier_edited(const ms::Bezier& bezier) {
+    pending_bezier_ = bezier;
+    apply_bezier_to_selected_key();
+}
+
 void MainWindow::apply_bezier_to_selected_key() {
+    if (mode_2d_) {
+        const ms::Layer2D* layer = scene2d_.scene().find(scene2d_.selected());
+        if (layer == nullptr) {
+            return;
+        }
+        ms::Layer2DTrack* track = scene2d_.find_track(layer->name);
+        if (track == nullptr) {
+            return;
+        }
+        const int frame =
+            static_cast<int>(std::lround(timeline_.current_frame));
+        int updated = 0;
+        for (ms::Vec2Key& key : track->position.keys) {
+            if (key.frame == frame) {
+                key.bezier = pending_bezier_;
+                ++updated;
+            }
+        }
+        for (ms::Vec2Key& key : track->scale.keys) {
+            if (key.frame == frame) {
+                key.bezier = pending_bezier_;
+                ++updated;
+            }
+        }
+        for (ms::FloatKey& key : track->rotation.keys) {
+            if (key.frame == frame) {
+                key.bezier = pending_bezier_;
+                ++updated;
+            }
+        }
+        for (ms::FloatKey& key : track->opacity.keys) {
+            if (key.frame == frame) {
+                key.bezier = pending_bezier_;
+                ++updated;
+            }
+        }
+        if (updated > 0) {
+            scene2d_.apply_frame(timeline_.current_frame);
+            viewport_->update();
+            show_status(tr("Updated 2D easing at frame %1").arg(frame));
+        }
+        return;
+    }
     const int bone = current_bone();
     if (bone < 0 || !doc_.has_motion()) {
         return;
@@ -1416,54 +1644,9 @@ void MainWindow::apply_bezier_to_selected_key() {
 // ---------------------------------------------------------------------------
 
 void MainWindow::rebuild_tracks_tree() {
-    if (tracks_tree_ == nullptr) {
-        return;
-    }
-    tracks_tree_->clear();
-
-    auto* camera_root = new QTreeWidgetItem(tracks_tree_);
-    camera_root->setText(0, tr("Camera"));
-    camera_root->setData(0, Qt::UserRole, -1);
-    if (doc_.has_motion() && doc_.clip().has_camera()) {
-        auto* camera_item = new QTreeWidgetItem(camera_root);
-        camera_item->setText(
-            0, tr("Camera track (%1 keys)")
-                   .arg(static_cast<qulonglong>(
-                       doc_.clip().camera_track.keys.size())));
-        camera_item->setData(0, Qt::UserRole, -1);
-    } else {
-        auto* none = new QTreeWidgetItem(camera_root);
-        none->setText(0, tr("(none)"));
-        none->setData(0, Qt::UserRole, -1);
-    }
-
-    auto* bones_root = new QTreeWidgetItem(tracks_tree_);
-    bones_root->setText(0, tr("Bones"));
-    bones_root->setData(0, Qt::UserRole, -1);
-    if (doc_.valid()) {
-        const std::vector<ms::Bone>& bones = doc_.model().skeleton.bones();
-        for (std::size_t i = 0; i < bones.size(); ++i) {
-            auto* item = new QTreeWidgetItem(bones_root);
-            item->setText(0, to_qstring(bones[i].display_name()));
-            item->setData(0, Qt::UserRole, static_cast<int>(i));
-        }
-    }
-
-    auto* morphs_root = new QTreeWidgetItem(tracks_tree_);
-    morphs_root->setText(0, tr("Morphs"));
-    morphs_root->setData(0, Qt::UserRole, -1);
-    if (doc_.valid()) {
-        const std::vector<ms::MorphTarget>& targets = doc_.morphs().targets();
-        for (const ms::MorphTarget& target : targets) {
-            auto* item = new QTreeWidgetItem(morphs_root);
-            item->setText(0, to_qstring(target.display_name()));
-            item->setData(0, Qt::UserRole, -1);
-        }
-    }
-
-    camera_root->setExpanded(true);
-    morphs_root->setExpanded(false);
-    bones_root->setExpanded(doc_.model().skeleton.size() <= 24);
+    // The track list is the dope sheet now: it is rebuilt from whichever
+    // document the current mode edits.
+    refresh_dope_sheet();
 }
 
 void MainWindow::rebuild_bone_combo() {
@@ -1522,13 +1705,22 @@ void MainWindow::rebuild_morph_combos() {
 // ---------------------------------------------------------------------------
 
 void MainWindow::update_status() {
+    update_pills();
     if (model_info_ == nullptr) {
         return;
     }
     if (!doc_.valid()) {
-        model_info_->setText(tr("No model loaded"));
+        model_info_->setText(mode_2d_ ? tr("2D cutout scene")
+                                      : tr("No model loaded"));
         if (status_label_ != nullptr) {
-            status_label_->setText(tr("No model"));
+            status_label_->setText(
+                mode_2d_ ? tr("2D  ·  frame %1 / %2  ·  %3 layers")
+                               .arg(static_cast<int>(
+                                   std::lround(timeline_.current_frame)))
+                               .arg(timeline_.frame_end)
+                               .arg(static_cast<qulonglong>(
+                                   scene2d_.scene().size()))
+                         : tr("No model"));
         }
         return;
     }
@@ -1591,25 +1783,39 @@ void MainWindow::export_gif() {
     if (path.isEmpty()) {
         return;
     }
+    export_gif_to(path);
+}
+
+bool MainWindow::export_gif_to(const QString& path) {
+    if (path.isEmpty()) {
+        return false;
+    }
     set_playing(false);
     const int start = timeline_.frame_start;
     const int end = timeline_.frame_end;
     if (end < start) {
-        return;
+        return false;
     }
     const QImage first = viewport_->grab_frame();
     if (first.isNull()) {
         QMessageBox::warning(this, tr("Export GIF"),
                              tr("The viewport is not ready to render"));
-        return;
+        return false;
     }
+
+    // Ghosts are a drawing aid, not part of the render: hide them for the
+    // capture and put them back afterwards.
+    const ms::OnionSkinSettings saved_onion = viewport_->onion_skin();
+    viewport_->set_onion_skin(false, 0, 0, 0.0f);
 
     ms::GifWriter writer;
     if (!writer.begin(path.toStdString(), first.width(), first.height(),
                       ms::gif_delay_centiseconds(timeline_.fps))) {
+        viewport_->set_onion_skin(saved_onion.enabled, saved_onion.prev_frames,
+                                  saved_onion.next_frames, saved_onion.opacity);
         QMessageBox::warning(this, tr("Export GIF"),
                              tr("Could not write %1").arg(path));
-        return;
+        return false;
     }
 
     QProgressDialog progress(tr("Exporting GIF…"), tr("Cancel"), 0,
@@ -1633,9 +1839,840 @@ void MainWindow::export_gif() {
         }
     }
     writer.finish();
+    viewport_->set_onion_skin(saved_onion.enabled, saved_onion.prev_frames,
+                              saved_onion.next_frames, saved_onion.opacity);
     progress.setValue(end - start + 1);
     update_frame_widgets();
     show_status(cancelled
                     ? tr("GIF export cancelled")
                     : tr("Exported %1").arg(QFileInfo(path).fileName()));
+    return !cancelled;
+}
+
+// ---------------------------------------------------------------------------
+// Dope sheet and keyframe editing
+// ---------------------------------------------------------------------------
+
+void MainWindow::refresh_dope_sheet() {
+    if (dope_sheet_ == nullptr) {
+        return;
+    }
+    if (mode_2d_) {
+        dope_sheet_->set_layer_tracks(&scene2d_.tracks());
+    } else {
+        dope_sheet_->set_clip(doc_.has_motion() ? &doc_.clip() : nullptr);
+    }
+    dope_sheet_->set_frame_range(timeline_.frame_start, timeline_.frame_end);
+    dope_sheet_->set_current_frame(
+        static_cast<int>(std::lround(timeline_.current_frame)));
+    const bool has_key = dope_sheet_->has_selection();
+    if (copy_key_button_ != nullptr) {
+        copy_key_button_->setEnabled(has_key);
+        delete_key_button_->setEnabled(has_key);
+    }
+    if (paste_key_button_ != nullptr) {
+        paste_key_button_->setEnabled(clipboard_kind_ >= 0);
+    }
+}
+
+void MainWindow::on_dope_key(int row, int frame) {
+    Q_UNUSED(row);
+    const DopeSheetRow* row_data = dope_sheet_->selected_row_data();
+    if (row_data == nullptr) {
+        return;
+    }
+    if (row_data->kind == DopeKind::Bone && doc_.valid()) {
+        const int bone = doc_.model().skeleton.find_bone(row_data->track);
+        if (bone >= 0) {
+            on_bone_combo_changed(bone);
+        }
+    } else if (row_data->kind == DopeKind::Layer2D) {
+        const std::vector<ms::Layer2D>& layers = scene2d_.scene().layers();
+        for (std::size_t i = 0; i < layers.size(); ++i) {
+            if (layers[i].name == row_data->track) {
+                scene2d_.select(static_cast<ms::LayerId>(i));
+                refresh_2d_dock();
+                break;
+            }
+        }
+    }
+    refresh_dope_sheet();
+    show_status(tr("Key at frame %1 · %2").arg(frame).arg(row_data->label));
+}
+
+void MainWindow::on_dope_row(int row) {
+    Q_UNUSED(row);
+    const DopeSheetRow* row_data = dope_sheet_->selected_row_data();
+    if (row_data == nullptr) {
+        return;
+    }
+    if (row_data->kind == DopeKind::Bone && doc_.valid()) {
+        const int bone = doc_.model().skeleton.find_bone(row_data->track);
+        if (bone >= 0) {
+            on_bone_combo_changed(bone);
+        }
+    } else if (row_data->kind == DopeKind::Layer2D) {
+        const std::vector<ms::Layer2D>& layers = scene2d_.scene().layers();
+        for (std::size_t i = 0; i < layers.size(); ++i) {
+            if (layers[i].name == row_data->track) {
+                scene2d_.select(static_cast<ms::LayerId>(i));
+                refresh_2d_dock();
+                break;
+            }
+        }
+    }
+    refresh_dope_sheet();
+}
+
+void MainWindow::copy_key() {
+    const DopeSheetRow* row_data =
+        (dope_sheet_ != nullptr) ? dope_sheet_->selected_row_data() : nullptr;
+    if (row_data == nullptr) {
+        show_status(tr("Select a key in the dope sheet first"));
+        return;
+    }
+    const int frame = dope_sheet_->selected_frame();
+    clipboard_kind_ = static_cast<int>(row_data->kind);
+    clipboard_track_ = row_data->track;
+    clipboard_frame_ = frame;
+
+    if (row_data->kind == DopeKind::Bone) {
+        const ms::BoneTrack* track = doc_.clip().find_bone(row_data->track);
+        if (track == nullptr) {
+            return;
+        }
+        for (const ms::BoneKey& key : track->keys) {
+            if (key.frame == frame) {
+                clipboard_bone_ = key;
+                break;
+            }
+        }
+    } else if (row_data->kind == DopeKind::Scalar) {
+        const ms::ScalarTrack* track =
+            doc_.clip().find_scalar(row_data->track);
+        if (track == nullptr) {
+            return;
+        }
+        for (const ms::ScalarKey& key : track->keys) {
+            if (key.frame == frame) {
+                clipboard_scalar_ = key;
+                break;
+            }
+        }
+    } else if (row_data->kind == DopeKind::Camera) {
+        for (const ms::CameraKey& key : doc_.clip().camera_track.keys) {
+            if (key.frame == frame) {
+                clipboard_camera_ = key;
+                break;
+            }
+        }
+    } else {
+        const ms::Layer2DTrack* track = scene2d_.find_track(row_data->track);
+        if (track == nullptr) {
+            return;
+        }
+        clipboard_layer_ = track->sample(static_cast<float>(frame),
+                                         ms::Layer2DTrackState{});
+    }
+    if (paste_key_button_ != nullptr) {
+        paste_key_button_->setEnabled(true);
+    }
+    show_status(tr("Copied the key at frame %1").arg(frame));
+}
+
+void MainWindow::paste_key() {
+    if (clipboard_kind_ < 0) {
+        show_status(tr("Nothing to paste"));
+        return;
+    }
+    const int frame =
+        static_cast<int>(std::lround(timeline_.current_frame));
+    const auto kind = static_cast<DopeKind>(clipboard_kind_);
+
+    if (kind == DopeKind::Bone) {
+        // find_bone() is const-only, and bone() creates a missing track, so
+        // the existence check comes first.
+        if (doc_.clip().find_bone(clipboard_track_) == nullptr) {
+            return;
+        }
+        ms::BoneTrack& track = doc_.clip().bone(clipboard_track_);
+        ms::BoneKey pasted = clipboard_bone_;
+        pasted.frame = frame;
+        bool replaced = false;
+        for (ms::BoneKey& key : track.keys) {
+            if (key.frame == frame) {
+                key = pasted;
+                replaced = true;
+                break;
+            }
+        }
+        if (!replaced) {
+            track.keys.push_back(pasted);
+        }
+        track.sort_keys();
+        doc_.apply_animation(timeline_.current_frame);
+    } else if (kind == DopeKind::Scalar) {
+        if (doc_.clip().find_scalar(clipboard_track_) == nullptr) {
+            return;
+        }
+        ms::ScalarTrack& track = doc_.clip().scalar(clipboard_track_);
+        ms::ScalarKey pasted = clipboard_scalar_;
+        pasted.frame = frame;
+        bool replaced = false;
+        for (ms::ScalarKey& key : track.keys) {
+            if (key.frame == frame) {
+                key = pasted;
+                replaced = true;
+                break;
+            }
+        }
+        if (!replaced) {
+            track.keys.push_back(pasted);
+        }
+        track.sort_keys();
+        doc_.apply_animation(timeline_.current_frame);
+    } else if (kind == DopeKind::Camera) {
+        ms::CameraKey pasted = clipboard_camera_;
+        pasted.frame = frame;
+        bool replaced = false;
+        for (ms::CameraKey& key : doc_.clip().camera_track.keys) {
+            if (key.frame == frame) {
+                key = pasted;
+                replaced = true;
+                break;
+            }
+        }
+        if (!replaced) {
+            doc_.clip().camera_track.keys.push_back(pasted);
+        }
+        doc_.clip().camera_track.sort_keys();
+    } else {
+        ms::Layer2DTrack& track = scene2d_.track(clipboard_track_);
+        track.position.set_key(frame, clipboard_layer_.position);
+        track.scale.set_key(frame, clipboard_layer_.scale);
+        track.rotation.set_key(frame, clipboard_layer_.rotation);
+        track.opacity.set_key(frame, clipboard_layer_.opacity);
+        track.variant.set_key(frame, clipboard_layer_.variant);
+        scene2d_.apply_frame(timeline_.current_frame);
+        viewport_->update();
+    }
+    refresh_dope_sheet();
+    show_status(tr("Pasted the key at frame %1").arg(frame));
+}
+
+void MainWindow::delete_key() {
+    const DopeSheetRow* row_data =
+        (dope_sheet_ != nullptr) ? dope_sheet_->selected_row_data() : nullptr;
+    if (row_data == nullptr) {
+        show_status(tr("Select a key in the dope sheet first"));
+        return;
+    }
+    const int frame = dope_sheet_->selected_frame();
+    const auto erase_frame = [frame](auto& keys) {
+        keys.erase(std::remove_if(keys.begin(), keys.end(),
+                                  [frame](const auto& key) {
+                                      return key.frame == frame;
+                                  }),
+                   keys.end());
+    };
+
+    if (row_data->kind == DopeKind::Bone) {
+        if (doc_.clip().find_bone(row_data->track) != nullptr) {
+            erase_frame(doc_.clip().bone(row_data->track).keys);
+            doc_.apply_animation(timeline_.current_frame);
+        }
+    } else if (row_data->kind == DopeKind::Scalar) {
+        if (doc_.clip().find_scalar(row_data->track) != nullptr) {
+            erase_frame(doc_.clip().scalar(row_data->track).keys);
+            doc_.apply_animation(timeline_.current_frame);
+        }
+    } else if (row_data->kind == DopeKind::Camera) {
+        erase_frame(doc_.clip().camera_track.keys);
+    } else {
+        ms::Layer2DTrack* track = scene2d_.find_track(row_data->track);
+        if (track != nullptr) {
+            track->position.remove_key(frame);
+            track->scale.remove_key(frame);
+            track->rotation.remove_key(frame);
+            track->opacity.remove_key(frame);
+            track->variant.remove_key(frame);
+            scene2d_.apply_frame(timeline_.current_frame);
+            viewport_->update();
+        }
+    }
+    dope_sheet_->clear_selection();
+    refresh_dope_sheet();
+    show_status(tr("Deleted the key at frame %1").arg(frame));
+}
+
+// ---------------------------------------------------------------------------
+// 2D cutout mode
+// ---------------------------------------------------------------------------
+
+void MainWindow::set_mode_2d(bool two_d) {
+    if (two_d == mode_2d_ && mode_3d_button_ != nullptr) {
+        return;
+    }
+    mode_2d_ = two_d;
+    if (mode_3d_button_ != nullptr) {
+        QSignalBlocker blocker_3d(mode_3d_button_);
+        QSignalBlocker blocker_2d(mode_2d_button_);
+        mode_3d_button_->setChecked(!two_d);
+        mode_2d_button_->setChecked(two_d);
+    }
+    viewport_->set_mode(two_d ? ViewportWidget::Mode::TwoD
+                              : ViewportWidget::Mode::ThreeD);
+    if (dock_2d_ != nullptr) {
+        dock_2d_->setVisible(two_d);
+        if (two_d) {
+            dock_2d_->raise();
+        }
+    }
+    dope_sheet_->set_mode_2d(two_d);
+    on_mode_changed(two_d);
+    refresh_dope_sheet();
+    refresh_2d_dock();
+    apply_onion_skin();
+    apply_frame(timeline_.current_frame, 0.0f);
+    update_pills();
+}
+
+void MainWindow::on_mode_changed(bool two_d) {
+    if (two_d) {
+        scene2d_.apply_frame(timeline_.current_frame);
+        viewport_->set_frame_2d(
+            static_cast<int>(std::lround(timeline_.current_frame)));
+        show_status(tr("2D cutout mode"));
+    } else {
+        show_status(tr("3D mode"));
+    }
+    viewport_->update();
+}
+
+void MainWindow::refresh_2d_dock() {
+    if (layer_list_ == nullptr) {
+        return;
+    }
+    updating_widgets_ = true;
+    layer_list_->clear();
+    const ms::Scene2D& scene = scene2d_.scene();
+    for (std::size_t i = 0; i < scene.size(); ++i) {
+        const ms::Layer2D& layer = scene.layers()[i];
+        auto* item = new QListWidgetItem(
+            QString::fromStdString(layer.name), layer_list_);
+        item->setData(Qt::UserRole, static_cast<int>(i));
+        if (!layer.visible) {
+            item->setForeground(QColor(110, 121, 136));
+        }
+        if (scene.selected() == static_cast<ms::LayerId>(i)) {
+            layer_list_->setCurrentItem(item);
+        }
+    }
+
+    variant_combo_->clear();
+    const ms::Layer2D* layer = scene.find(scene.selected());
+    if (layer == nullptr) {
+        layer_info_->setText(tr("No layer selected"));
+    } else {
+        for (const ms::LayerVariant& variant : layer->variants) {
+            variant_combo_->addItem(QString::fromStdString(variant.name));
+        }
+        variant_combo_->setCurrentIndex(layer->active_variant);
+        variant_combo_->setEnabled(!layer->variants.empty());
+        const ms::vec2 size = layer->active_size();
+        layer_info_->setText(
+            tr("%1\n%2 x %3 px · %4 variants")
+                .arg(QString::fromStdString(layer->name))
+                .arg(static_cast<double>(size.x), 0, 'f', 0)
+                .arg(static_cast<double>(size.y), 0, 'f', 0)
+                .arg(static_cast<qulonglong>(layer->variants.size())));
+    }
+    updating_widgets_ = false;
+}
+
+void MainWindow::on_layer_selected(int layer) {
+    Q_UNUSED(layer);
+    refresh_2d_dock();
+    update_pills();
+}
+
+void MainWindow::on_variant_changed(int index) {
+    if (updating_widgets_ || !mode_2d_) {
+        return;
+    }
+    const ms::LayerId id = scene2d_.selected();
+    if (!scene2d_.set_variant(id, index)) {
+        return;
+    }
+    viewport_->update();
+    refresh_2d_dock();
+    show_status(tr("Variant %1").arg(index));
+}
+
+void MainWindow::step_variant(int delta) {
+    const ms::LayerId id = scene2d_.selected();
+    scene2d_.step_variant(id, delta);
+    viewport_->update();
+    refresh_2d_dock();
+}
+
+void MainWindow::apply_onion_skin() {
+    if (onion_check_ == nullptr) {
+        return;
+    }
+    viewport_->set_onion_skin(
+        onion_check_->isChecked(), onion_prev_spin_->value(),
+        onion_next_spin_->value(), 0.35f);
+    viewport_->set_frame_range_2d(timeline_.frame_start, timeline_.frame_end);
+    viewport_->update();
+}
+
+void MainWindow::update_pills() {
+    if (project_pill_ == nullptr) {
+        return;
+    }
+    const QString project_name = doc_.source_path().empty() && !mode_2d_
+                                     ? tr("Untitled project")
+                                     : QFileInfo(to_qstring(doc_.source_path()))
+                                           .fileName();
+    if (mode_2d_) {
+        project_pill_->setText(
+            tr("2D cutout · %1 layers")
+                .arg(static_cast<qulonglong>(scene2d_.scene().size())));
+    } else {
+        project_pill_->setText(project_name.isEmpty() ? tr("Untitled project")
+                                                      : project_name);
+    }
+    project_pill_->setProperty("accent", mode_2d_);
+    project_pill_->style()->unpolish(project_pill_);
+    project_pill_->style()->polish(project_pill_);
+
+    fps_pill_->setText(
+        tr("%1 FPS").arg(static_cast<int>(std::lround(timeline_.fps))));
+
+    if (mode_2d_) {
+        model_pill_->setText(tr("2D Cutout"));
+    } else if (doc_.valid()) {
+        const ms::Model& model = doc_.model();
+        const QString name =
+            model.name.empty() ? QFileInfo(to_qstring(doc_.source_path())).fileName()
+                               : to_qstring(model.name);
+        model_pill_->setText(name.isEmpty() ? tr("No model") : name);
+    } else {
+        model_pill_->setText(tr("No model"));
+    }
+}
+
+void MainWindow::build_2d_dock() {
+    dock_2d_ = new QDockWidget(tr("2D Cutout"), this);
+    dock_2d_->setObjectName(QStringLiteral("cutoutDock"));
+    dock_2d_->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
+
+    auto* panel = new QWidget(dock_2d_);
+    panel->setMinimumWidth(210);
+    auto* layout = new QVBoxLayout(panel);
+    layout->setContentsMargins(10, 10, 10, 10);
+    layout->setSpacing(7);
+
+    auto* add_button = new QPushButton(tr("Add Image Layer…"), panel);
+    add_button->setObjectName(QStringLiteral("primaryButton"));
+    connect(add_button, &QPushButton::clicked, this, [this] {
+        const QString path = QFileDialog::getOpenFileName(
+            this, tr("Add 2D image"), QString(),
+            tr("Images (*.png *.jpg *.jpeg *.bmp *.tga);;All files (*)"));
+        if (!path.isEmpty()) {
+            open_2d_image(path);
+        }
+    });
+    layout->addWidget(add_button);
+
+    auto* layers_label = new QLabel(tr("LAYERS"), panel);
+    layers_label->setObjectName(QStringLiteral("sectionLabel"));
+    layout->addWidget(layers_label);
+    layer_list_ = new QListWidget(panel);
+    layer_list_->setMinimumHeight(110);
+    layout->addWidget(layer_list_, 1);
+    connect(layer_list_, &QListWidget::currentRowChanged, this,
+            [this](int row) {
+                if (updating_widgets_ || row < 0) {
+                    return;
+                }
+                scene2d_.select(row);
+                refresh_2d_dock();
+                viewport_->refresh_overlays();
+                viewport_->update();
+            });
+
+    layer_info_ = new QLabel(tr("No layer selected"), panel);
+    layer_info_->setObjectName(QStringLiteral("hintLabel"));
+    layer_info_->setWordWrap(true);
+    layout->addWidget(layer_info_);
+
+    auto* variant_label = new QLabel(tr("SPRITE VARIANT"), panel);
+    variant_label->setObjectName(QStringLiteral("sectionLabel"));
+    layout->addWidget(variant_label);
+    auto* variant_row = new QHBoxLayout();
+    variant_row->setSpacing(4);
+    auto* previous = new QToolButton(panel);
+    previous->setText(QStringLiteral("<<"));
+    previous->setAutoRaise(true);
+    auto* next = new QToolButton(panel);
+    next->setText(QStringLiteral(">>"));
+    next->setAutoRaise(true);
+    variant_combo_ = new QComboBox(panel);
+    variant_combo_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    variant_combo_->setMinimumWidth(90);
+    variant_row->addWidget(previous);
+    variant_row->addWidget(variant_combo_, 1);
+    variant_row->addWidget(next);
+    layout->addLayout(variant_row);
+    connect(previous, &QToolButton::clicked, this, [this] { step_variant(-1); });
+    connect(next, &QToolButton::clicked, this, [this] { step_variant(1); });
+    connect(variant_combo_, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, &MainWindow::on_variant_changed);
+
+    auto* onion_group = new QGroupBox(tr("Onion Skin"), panel);
+    auto* onion_layout = new QGridLayout(onion_group);
+    onion_layout->setContentsMargins(8, 6, 8, 8);
+    onion_layout->setSpacing(4);
+    onion_check_ = new QCheckBox(tr("Show ghosts"), onion_group);
+    onion_check_->setChecked(true);
+    onion_layout->addWidget(onion_check_, 0, 0, 1, 3);
+    onion_prev_spin_ = new QSpinBox(onion_group);
+    onion_prev_spin_->setRange(0, 12);
+    onion_prev_spin_->setValue(3);
+    onion_next_spin_ = new QSpinBox(onion_group);
+    onion_next_spin_->setRange(0, 12);
+    onion_next_spin_->setValue(3);
+    onion_layout->addWidget(new QLabel(tr("Prev"), onion_group), 1, 0);
+    onion_layout->addWidget(onion_prev_spin_, 1, 1);
+    onion_layout->addWidget(new QLabel(tr("Next"), onion_group), 2, 0);
+    onion_layout->addWidget(onion_next_spin_, 2, 1);
+    layout->addWidget(onion_group);
+    connect(onion_check_, &QCheckBox::toggled, this,
+            &MainWindow::apply_onion_skin);
+    connect(onion_prev_spin_, QOverload<int>::of(&QSpinBox::valueChanged), this,
+            [this](int) { apply_onion_skin(); });
+    connect(onion_next_spin_, QOverload<int>::of(&QSpinBox::valueChanged), this,
+            [this](int) { apply_onion_skin(); });
+
+    auto* preset_row = new QHBoxLayout();
+    preset_row->setSpacing(5);
+    auto* import_button = new QPushButton(tr("Import…"), panel);
+    auto* export_button = new QPushButton(tr("Export…"), panel);
+    preset_row->addWidget(import_button);
+    preset_row->addWidget(export_button);
+    layout->addLayout(preset_row);
+    connect(import_button, &QPushButton::clicked, this, [this] {
+        const QString path = QFileDialog::getOpenFileName(
+            this, tr("Import character preset"), QString(),
+            tr("MSentara character (*.mschar2d);;All files (*)"));
+        if (!path.isEmpty()) {
+            import_char2d(path);
+        }
+    });
+    connect(export_button, &QPushButton::clicked, this, [this] {
+        const QString path = QFileDialog::getSaveFileName(
+            this, tr("Export character preset"),
+            QStringLiteral("character.mschar2d"),
+            tr("MSentara character (*.mschar2d)"));
+        if (!path.isEmpty()) {
+            export_char2d(path);
+        }
+    });
+
+    auto* lipsync_button = new QPushButton(tr("Auto Lip-Sync…"), panel);
+    connect(lipsync_button, &QPushButton::clicked, this,
+            &MainWindow::open_lipsync);
+    layout->addWidget(lipsync_button);
+    layout->addStretch(1);
+
+    dock_2d_->setWidget(panel);
+    addDockWidget(Qt::LeftDockWidgetArea, dock_2d_);
+    if (dock_left_ != nullptr) {
+        tabifyDockWidget(dock_left_, dock_2d_);
+    }
+    dock_2d_->setVisible(false);
+}
+
+bool MainWindow::open_2d_image(const QString& path) {
+    std::string error;
+    if (!scene2d_.add_image_layer(path.toStdString(), error)) {
+        QMessageBox::warning(this, tr("Open 2D image"),
+                             tr("Could not load %1:\n%2")
+                                 .arg(QFileInfo(path).fileName(),
+                                      to_qstring(error)));
+        return false;
+    }
+    viewport_->scene_2d_changed();
+    if (!mode_2d_) {
+        set_mode_2d(true);
+    }
+    refresh_2d_dock();
+    refresh_dope_sheet();
+    update_pills();
+    apply_frame(timeline_.current_frame, 0.0f);
+    show_status(tr("Added layer %1").arg(QFileInfo(path).fileName()));
+    return true;
+}
+
+bool MainWindow::import_char2d(const QString& path) {
+    ms::Char2DPreset preset;
+    std::string error;
+    if (!ms::load_char2d(path.toStdString(), preset, error)) {
+        QMessageBox::warning(this, tr("Import character preset"),
+                             tr("Could not load %1:\n%2")
+                                 .arg(QFileInfo(path).fileName(),
+                                      to_qstring(error)));
+        return false;
+    }
+    const ms::LayerId root =
+        ms::instantiate_char2d_preset(scene2d_.scene(), preset);
+    if (root == ms::kInvalidLayer) {
+        QMessageBox::warning(this, tr("Import character preset"),
+                             tr("%1 contains no layers")
+                                 .arg(QFileInfo(path).fileName()));
+        return false;
+    }
+    // The instantiated layers are new rest poses: rebuild the rest snapshot so
+    // frame sampling does not drift them.
+    scene2d_.reload_rest_pose();
+    scene2d_.select(root);
+    viewport_->scene_2d_changed();
+    if (!mode_2d_) {
+        set_mode_2d(true);
+    }
+    refresh_2d_dock();
+    refresh_dope_sheet();
+    apply_frame(timeline_.current_frame, 0.0f);
+    show_status(tr("Imported %1").arg(QFileInfo(path).fileName()));
+    return true;
+}
+
+bool MainWindow::export_char2d(const QString& path) {
+    const ms::LayerId root = scene2d_.selected();
+    ms::Char2DPreset preset;
+    if (root < 0 ||
+        !ms::collect_char2d_preset(scene2d_.scene(), root,
+                                   QFileInfo(path).completeBaseName().toStdString(),
+                                   preset)) {
+        QMessageBox::warning(
+            this, tr("Export character preset"),
+            tr("Select a layer (with its children) to export first"));
+        return false;
+    }
+    std::string error;
+    if (!ms::save_char2d(path.toStdString(), preset, error)) {
+        QMessageBox::warning(this, tr("Export character preset"),
+                             tr("Could not write %1:\n%2")
+                                 .arg(QFileInfo(path).fileName(),
+                                      to_qstring(error)));
+        return false;
+    }
+    show_status(tr("Exported %1").arg(QFileInfo(path).fileName()));
+    return true;
+}
+
+bool MainWindow::open_2d_preset_from_args(const QString& path) {
+    return import_char2d(path);
+}
+
+void MainWindow::open_lipsync() {
+    if (!audio_.clip().valid() || envelope_.empty()) {
+        QMessageBox::information(
+            this, tr("Auto Lip-Sync"),
+            tr("Load an audio file first: the lip-sync is driven by its "
+               "envelope."));
+        return;
+    }
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Auto Lip-Sync"));
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* form = new QFormLayout();
+
+    auto* target = new QComboBox(&dialog);
+    target->addItem(tr("3D morph (mouth open)"));
+    target->addItem(tr("2D layer variants"));
+    form->addRow(tr("Target"), target);
+
+    auto* morph_combo = new QComboBox(&dialog);
+    for (const ms::MorphTarget& morph : doc_.morphs().targets()) {
+        morph_combo->addItem(to_qstring(morph.display_name()));
+    }
+    form->addRow(tr("Morph"), morph_combo);
+
+    auto* layer_combo = new QComboBox(&dialog);
+    for (const ms::Layer2D& layer : scene2d_.scene().layers()) {
+        if (!layer.variants.empty()) {
+            layer_combo->addItem(QString::fromStdString(layer.name));
+        }
+    }
+    form->addRow(tr("2D layer"), layer_combo);
+
+    auto* closed_spin = new QSpinBox(&dialog);
+    closed_spin->setRange(0, 32);
+    form->addRow(tr("Closed variant"), closed_spin);
+    auto* open_edit = new QLineEdit(QStringLiteral("1,2,3"), &dialog);
+    form->addRow(tr("Open variants"), open_edit);
+
+    auto* gain_spin = new QDoubleSpinBox(&dialog);
+    gain_spin->setRange(0.1, 8.0);
+    gain_spin->setSingleStep(0.1);
+    gain_spin->setValue(1.0);
+    form->addRow(tr("Gain"), gain_spin);
+    auto* threshold_spin = new QDoubleSpinBox(&dialog);
+    threshold_spin->setRange(0.0, 1.0);
+    threshold_spin->setSingleStep(0.01);
+    threshold_spin->setValue(0.05);
+    form->addRow(tr("Threshold"), threshold_spin);
+
+    layout->addLayout(form);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok |
+                                         QDialogButtonBox::Cancel, &dialog);
+    layout->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+
+    const auto sync_target = [&](int index) {
+        morph_combo->setEnabled(index == 0);
+        layer_combo->setEnabled(index == 1);
+        closed_spin->setEnabled(index == 1);
+        open_edit->setEnabled(index == 1);
+    };
+    connect(target, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            &dialog, sync_target);
+    sync_target(0);
+
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    const int start = timeline_.frame_start;
+    const int end = timeline_.frame_end;
+    if (target->currentIndex() == 0) {
+        const int index = morph_combo->currentIndex();
+        if (index < 0 || !doc_.valid()) {
+            show_status(tr("No morph to drive"));
+            return;
+        }
+        const std::string& name = doc_.morphs().target(index).name;
+        ms::LipSyncSettings settings;
+        settings.morph_name = name;
+        settings.gain = static_cast<float>(gain_spin->value());
+        settings.threshold = static_cast<float>(threshold_spin->value());
+        settings.frame_start = start;
+        settings.frame_end = end;
+        ms::ScalarTrack track = ms::generate_morph_lipsync(envelope_, settings);
+        if (track.empty()) {
+            show_status(tr("The envelope produced no keys"));
+            return;
+        }
+        doc_.clip().scalar(name) = std::move(track);
+        doc_.apply_animation(timeline_.current_frame);
+        show_status(tr("Lip-sync written to morph %1").arg(
+            to_qstring(name)));
+    } else {
+        const int index = layer_combo->currentIndex();
+        if (index < 0) {
+            show_status(tr("No 2D layer with variants"));
+            return;
+        }
+        // Find the layer id by name (the combo only lists variant layers).
+        ms::LayerId layer_id = ms::kInvalidLayer;
+        const std::vector<ms::Layer2D>& layers = scene2d_.scene().layers();
+        for (std::size_t i = 0; i < layers.size(); ++i) {
+            if (layers[i].name == layer_combo->currentText().toStdString()) {
+                layer_id = static_cast<ms::LayerId>(i);
+                break;
+            }
+        }
+        const std::vector<int> open_variants =
+            ms::parse_variant_indices(open_edit->text().toStdString());
+        if (!scene2d_.apply_lipsync(envelope_, layer_id,
+                                    closed_spin->value(), open_variants,
+                                    static_cast<float>(gain_spin->value()),
+                                    static_cast<float>(threshold_spin->value()),
+                                    start, end)) {
+            show_status(tr("The envelope produced no keys"));
+            return;
+        }
+        if (!mode_2d_) {
+            set_mode_2d(true);
+        }
+        scene2d_.apply_frame(timeline_.current_frame);
+        viewport_->update();
+        show_status(tr("Lip-sync written to the 2D mouth"));
+    }
+    refresh_dope_sheet();
+    apply_frame(timeline_.current_frame, 0.0f);
+}
+
+// ---------------------------------------------------------------------------
+// PNG sequence export
+// ---------------------------------------------------------------------------
+
+void MainWindow::export_png_sequence() {
+    const QString directory = QFileDialog::getExistingDirectory(
+        this, tr("Export PNG sequence"), QString());
+    if (directory.isEmpty()) {
+        return;
+    }
+    export_png_sequence_to(directory);
+}
+
+bool MainWindow::export_png_sequence_to(const QString& directory) {
+    if (directory.isEmpty()) {
+        return false;
+    }
+    set_playing(false);
+    const int start = timeline_.frame_start;
+    const int end = timeline_.frame_end;
+    if (end < start) {
+        return false;
+    }
+
+    const ms::OnionSkinSettings saved_onion = viewport_->onion_skin();
+    viewport_->set_onion_skin(false, 0, 0, 0.0f);
+
+    QProgressDialog progress(tr("Exporting PNG sequence…"), tr("Cancel"), 0,
+                             end - start + 1, this);
+    progress.setWindowModality(Qt::WindowModal);
+    progress.setMinimumDuration(0);
+    bool failed = false;
+    for (int frame = start; frame <= end; ++frame) {
+        progress.setValue(frame - start);
+        QApplication::processEvents();
+        if (progress.wasCanceled()) {
+            break;
+        }
+        timeline_.set_frame(static_cast<float>(frame));
+        apply_frame(timeline_.current_frame, 0.0f);
+        const QImage image =
+            viewport_->grab_frame().convertToFormat(QImage::Format_RGBA8888);
+        if (image.isNull()) {
+            failed = true;
+            break;
+        }
+        const QString path = QDir(directory).filePath(
+            QStringLiteral("frame_%1.png").arg(frame, 4, 10, QLatin1Char('0')));
+        if (!ms::write_png_rgba(path.toStdString(), image.width(),
+                                image.height(), image.constBits())) {
+            failed = true;
+            break;
+        }
+    }
+    viewport_->set_onion_skin(saved_onion.enabled, saved_onion.prev_frames,
+                              saved_onion.next_frames, saved_onion.opacity);
+    progress.setValue(end - start + 1);
+    update_frame_widgets();
+    if (failed) {
+        QMessageBox::warning(this, tr("Export PNG sequence"),
+                             tr("Could not write every frame"));
+        return false;
+    }
+    show_status(tr("Exported %1 frames to %2")
+                    .arg(end - start + 1)
+                    .arg(QDir(directory).dirName()));
+    return true;
 }
